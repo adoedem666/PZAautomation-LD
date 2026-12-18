@@ -739,9 +739,9 @@ public class MainService extends Service {
     }
 
     private TextView keyBadge(String text) {
-        TextView b = chip(text, 13, KEY_BG, KEY_FG);
-        b.setMinWidth(dp(34));
-        b.setPadding(dp(8), dp(5), dp(8), dp(5));
+        TextView b = chip(text, 12, KEY_BG, KEY_FG);
+        b.setMinWidth(dp(30));
+        b.setPadding(dp(7), dp(3), dp(7), dp(3));
         GradientDrawable d = rounded(KEY_BG, 6);
         d.setStroke(dp(1), 0xFF90A4AE);
         b.setBackground(d);
@@ -835,6 +835,31 @@ public class MainService extends Service {
 
     // ================================================================== panel
 
+    /** ScrollView yang tingginya dibatasi (supaya panel tidak lebih tinggi dari layar). */
+    static final class CappedScroll extends android.widget.ScrollView {
+        int maxPx = 0;
+
+        CappedScroll(android.content.Context c) { super(c); }
+
+        @Override
+        protected void onMeasure(int w, int h) {
+            if (maxPx > 0) h = View.MeasureSpec.makeMeasureSpec(maxPx, View.MeasureSpec.AT_MOST);
+            super.onMeasure(w, h);
+        }
+    }
+
+    private CappedScroll bodyScroll;
+
+    /** Tinggi maksimal isi panel = tinggi layar - judul - sedikit jarak. */
+    private void updateScrollCap() {
+        if (bodyScroll == null) return;
+        int cap = Math.max(dp(120), realSize().y - dp(16 + 44 + 16));
+        if (cap != bodyScroll.maxPx) {
+            bodyScroll.maxPx = cap;
+            bodyScroll.requestLayout();
+        }
+    }
+
     private LinearLayout panel, timesBox;
     private WindowManager.LayoutParams panelLp;
     private TextView title, rootLine, timesHead, insideChip, modeChip, lastLog;
@@ -882,17 +907,17 @@ public class MainService extends Service {
     /** Kartu fitur: kiri = nama + status (ketuk = nyala / mati), kanan = tombol keyboard (ketuk = ganti). */
     private LinearLayout card(int i) {
         LinearLayout c = row();
-        c.setPadding(dp(10), dp(7), dp(8), dp(7));
+        c.setPadding(dp(10), dp(5), dp(6), dp(5));
         c.setBackground(rounded(CARD_OFF, 10));
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
-        TextView t = text(13, Color.WHITE, true);
+        TextView t = text(12, Color.WHITE, true);
         t.setSingleLine(true);
-        TextView s = text(10, 0xFFE0E0E0, false);
+        TextView s = text(9, 0xFFE0E0E0, false);
         s.setSingleLine(true);
         s.setEllipsize(TextUtils.TruncateAt.END);
         left.addView(t);
-        left.addView(s, fill(2));
+        left.addView(s, fill(1));
         left.setClickable(true);
         left.setOnClickListener(v -> {
             haptic(v);
@@ -955,8 +980,8 @@ public class MainService extends Service {
             kr.addView(b, wrap(j == 0 ? 0 : 4));
         }
         if (list.size() < Prefs.maxKeys(listKey)) {
-            TextView add = chip("+", 14, BTN, Color.WHITE);
-            add.setPadding(dp(10), dp(4), dp(10), dp(4));
+            TextView add = chip("+", 13, BTN, Color.WHITE);
+            add.setPadding(dp(9), dp(3), dp(9), dp(3));
             add.setOnClickListener(v -> {
                 haptic(v);
                 showPicker(NAMES[i] + ": tambah tombol", false, k -> {
@@ -1018,10 +1043,10 @@ public class MainService extends Service {
         LinearLayout head = row();
         title = text(12, TXT_SEC, false);
         title.setText("\u2630  PZAautomation LD");
-        title.setPadding(dp(2), dp(8), dp(6), dp(8));
-        GlyphView min = new GlyphView(this, GlyphView.MIN, Color.WHITE, BTN, 32);
+        title.setPadding(dp(2), dp(6), dp(6), dp(6));
+        GlyphView min = new GlyphView(this, GlyphView.MIN, Color.WHITE, BTN, 30);
         min.setOnClickListener(v -> { haptic(v); minimizePanel(); });
-        GlyphView close = new GlyphView(this, GlyphView.CLOSE, Color.WHITE, 0xFF5D2020, 32);
+        GlyphView close = new GlyphView(this, GlyphView.CLOSE, Color.WHITE, 0xFF5D2020, 30);
         close.setOnClickListener(v -> {
             haptic(v);
             toast("Semua dihentikan. Buka aplikasi dan tekan Mulai untuk memakai lagi.");
@@ -1032,11 +1057,21 @@ public class MainService extends Service {
         head.addView(close, wrap(6));
         panel.addView(head);
 
+        // isi di bawah judul bisa digulir kalau lebih tinggi dari layar (resolusi LDPlayer kecil)
+        bodyScroll = new CappedScroll(this);
+        bodyScroll.setVerticalScrollBarEnabled(true);
+        bodyScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        bodyScroll.addView(body);
+        panel.addView(bodyScroll, fill(0));
+        updateScrollCap();
+
         rootLine = text(10, 0xFFFFB74D, false);
         rootLine.setVisibility(View.GONE);
-        panel.addView(rootLine, fill(0));
+        body.addView(rootLine, fill(0));
 
-        for (int i = 0; i < 4; i++) panel.addView(card(i), fill(i == 0 ? 4 : 5));
+        for (int i = 0; i < 4; i++) body.addView(card(i), fill(i == 0 ? 2 : 4));
 
         timesHead = chip("", 11, 0xFF222222, TXT_SEC);
         timesHead.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -1048,7 +1083,7 @@ public class MainService extends Service {
             applyTimesOpen(open);
             panel.post(() -> keepOnScreen(panel, panelLp));
         });
-        panel.addView(timesHead, fill(8));
+        body.addView(timesHead, fill(8));
         timesBox = new LinearLayout(this);
         timesBox.setOrientation(LinearLayout.VERTICAL);
         adjustRow(timesBox, "Enter: lama tekan", Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS, Prefs.ENTER_PRESS_STEPS);
@@ -1065,7 +1100,7 @@ public class MainService extends Service {
             updatePanel();
         });
         timesBox.addView(modeChip, fill(6));
-        panel.addView(timesBox, fill(0));
+        body.addView(timesBox, fill(0));
         applyTimesOpen(Prefs.get(this).getBoolean(Prefs.PANEL_TIMES, false));
 
         LinearLayout actions = row();
@@ -1082,7 +1117,7 @@ public class MainService extends Service {
         });
         actions.addView(pos, weight(0));
         actions.addView(insideChip, weight(6));
-        panel.addView(actions, fill(8));
+        body.addView(actions, fill(8));
 
         LinearLayout samples = row();
         TextView sEnter = chip("Simpan Enter", 11, BTN, Color.WHITE);
@@ -1091,13 +1126,13 @@ public class MainService extends Service {
         sRevive.setOnClickListener(v -> { haptic(v); saveSample(2); });
         samples.addView(sEnter, weight(0));
         samples.addView(sRevive, weight(6));
-        panel.addView(samples, fill(6));
+        body.addView(samples, fill(6));
         samplesRow = samples;
 
         lastLog = text(10, 0xFF8E8E8E, false);
         lastLog.setSingleLine(true);
         lastLog.setEllipsize(TextUtils.TruncateAt.END);
-        panel.addView(lastLog, fill(6));
+        body.addView(lastLog, fill(6));
     }
 
     private void applyTimesOpen(boolean open) {
@@ -1132,6 +1167,7 @@ public class MainService extends Service {
             return;
         }
         if (panelHiddenForEdit) return;
+        updateScrollCap();
 
         String rl = State.helperOk ? "" : "Root: " + (State.helperInfo.isEmpty() ? "belum aktif" : State.helperInfo);
         rootLine.setVisibility(rl.isEmpty() ? View.GONE : View.VISIBLE);
