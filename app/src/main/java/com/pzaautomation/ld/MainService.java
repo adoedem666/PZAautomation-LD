@@ -463,6 +463,7 @@ public class MainService extends Service {
                     Thread.sleep(300);
                     continue;
                 }
+                boolean useSamples = sp.getBoolean(Prefs.USE_SAMPLES, false);
                 Object[] refE = Prefs.ref(sp, Prefs.REF_ENTER);
                 Object[] refR = Prefs.ref(sp, Prefs.REF_REVIVE);
                 int minPct = Math.max(1, sp.getInt(Prefs.GREEN_PCT, Prefs.D_GREEN_PCT));
@@ -475,9 +476,10 @@ public class MainService extends Service {
                     } finally {
                         im.close();
                     }
-                    int mE = matchRef(refE, minPct);
-                    int mR = matchRef(refR, minPct);
-                    visible = mE >= minMatch && (mR < 0 || mE > mR);
+                    int mE = useSamples ? matchRef(refE, minPct) : -1;
+                    int mR = useSamples ? matchRef(refR, minPct) : -1;
+                    // cepat (bawaan): tekan begitu kotak cukup hijau terang. Contoh: harus cocok dengan Enter.
+                    visible = useSamples ? (mE >= minMatch && (mR < 0 || mE > mR)) : greenPct >= minPct;
                     State.greenPct = greenPct;
                     State.redPct = redPct;
                     State.matchEnter = mE;
@@ -485,7 +487,7 @@ public class MainService extends Service {
                     State.isEnter = visible;
                     State.inside = greenPct < minPct && redPct >= minPct;
                     if (visible && appearancePressed) freshSincePress++;
-                    boolean other = !visible && mE >= minMatch - 15 && mR >= 0;
+                    boolean other = useSamples && !visible && mE >= minMatch - 15 && mR >= 0;
                     if (other && !otherLogged) {
                         State.log("Mirip Revive, tidak ditekan (Enter " + mE + "%, Revive " + mR + "%)");
                         otherLogged = true;
@@ -500,7 +502,7 @@ public class MainService extends Service {
                     }
                 }
                 if (!State.enterOn) continue;
-                if (refE == null) {
+                if (useSamples && refE == null) {
                     State.enterStatus = "simpan contoh Enter dulu";
                     Thread.sleep(300);
                     continue;
@@ -520,7 +522,8 @@ public class MainService extends Service {
                         int pressMs = sp.getInt(Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS);
                         boolean ok = keys.pressEnter(code, pressMs);
                         if (ok) State.enterPresses++;
-                        if (!appearancePressed) State.log("Enter Bunker terlihat (mirip " + State.matchEnter + "%), tekan "
+                        if (!appearancePressed) State.log("Enter Bunker terlihat (" + (useSamples ? "mirip " + State.matchEnter + "%"
+                                : "hijau " + greenPct + "%") + "), tekan "
                                 + Keys.name(code) + (ok ? "" : " (gagal, root?)"));
                         appearancePressed = true;
                         lastPressAt = State.now();
@@ -559,7 +562,7 @@ public class MainService extends Service {
             toast("Atur dulu kotak kuning di tempat Enter Bunker muncul: \"Atur kotak\".");
             return;
         }
-        if (Prefs.ref(sp, Prefs.REF_ENTER) == null) {
+        if (sp.getBoolean(Prefs.USE_SAMPLES, false) && Prefs.ref(sp, Prefs.REF_ENTER) == null) {
             toast("Simpan dulu contohnya: saat Enter Bunker terlihat di kotak kuning, tekan \"Simpan Enter\".");
             return;
         }
@@ -786,6 +789,7 @@ public class MainService extends Service {
     private final int[] shownLevel = { -1, -1, -1, -1 };
     private final String[] shownKeys = new String[4];
     private int shownInside = -1, shownMode = -1;
+    private LinearLayout samplesRow;
     private final List<Object[]> adjusters = new ArrayList<>();
 
     private final Runnable refresher = new Runnable() {
@@ -1034,6 +1038,7 @@ public class MainService extends Service {
         samples.addView(sEnter, weight(0));
         samples.addView(sRevive, weight(6));
         panel.addView(samples, fill(6));
+        samplesRow = samples;
 
         lastLog = text(10, 0xFF8E8E8E, false);
         lastLog.setSingleLine(true);
@@ -1107,6 +1112,8 @@ public class MainService extends Service {
             modeChip.setText(mode == 1 ? "Tap: semua tombol BERSAMAAN" : "Tap: tombol SATU PER SATU");
         }
         for (Object[] a : adjusters) setIf((TextView) a[0], sp.getInt((String) a[1], (Integer) a[2]) + " ms");
+        int sv = sp.getBoolean(Prefs.USE_SAMPLES, false) ? View.VISIBLE : View.GONE;
+        if (samplesRow.getVisibility() != sv) samplesRow.setVisibility(sv);
         String l = State.logTail(1);
         setIf(lastLog, l.isEmpty() ? "-" : l);
     }

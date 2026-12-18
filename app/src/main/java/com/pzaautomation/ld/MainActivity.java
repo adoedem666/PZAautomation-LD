@@ -139,16 +139,17 @@ public class MainActivity extends Activity {
         // ---------------------------------------------------------- Auto Enter Bunker
         LinearLayout ent = card(root, 14);
         text(ent, "Auto Enter Bunker", 16, TXT, true);
-        text(ent, "Melihat kotak kuning. Kalau isinya cocok dengan contoh Enter (dan lebih mirip Enter daripada Revive), "
-                + "tombol Enter Bunker (bawaan F) ditekan. Tombol hijau terang dicocokkan polanya (mode hijau); tampilan "
-                + "lain dicocokkan gambarnya (mode gambar), jadi taruh kotak pas di tulisannya.", 12, MUTED, false)
+        text(ent, "Melihat kotak kuning. Begitu kotak cukup hijau terang (tombol Enter Bunker muncul), tombol Enter "
+                + "Bunker (bawaan F) langsung ditekan di gambar pertama. Zombie hijau kusam tidak terhitung.", 12, MUTED, false)
                 .setPadding(0, dp(4), 0, 0);
+        toggle(ent, "Cocokkan dengan contoh (lebih lambat)", "Hanya perlu kalau ada tampilan hijau lain di kotak. Pakai "
+                + "Simpan Enter / Simpan Revive di panel; menunggu sampai cukup mirip sebelum menekan.", Prefs.USE_SAMPLES, false);
         stepper(ent, "Lama tekan", "Berapa lama tombol ditekan.", Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS, Prefs.ENTER_PRESS_STEPS, " ms");
         stepper(ent, "Jeda setelah tekan", "Tidak menekan lagi selama ini, supaya tidak langsung keluar lagi.",
                 Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN, Prefs.ENTER_COOLDOWN_STEPS, " ms");
         stepper(ent, "Periksa kotak tiap", "Lebih kecil = lebih cepat bereaksi, sedikit lebih berat.", Prefs.CHECK_MS, Prefs.D_CHECK_MS, Prefs.CHECK_STEPS, " ms");
-        stepper(ent, "Kemiripan minimal", "Seberapa mirip dengan contoh Enter supaya ditekan.", Prefs.MIN_MATCH, Prefs.D_MIN_MATCH, Prefs.MATCH_STEPS, " %");
-        stepper(ent, "Batas hijau", "Mode hijau: bagian kotak yang harus hijau terang.", Prefs.GREEN_PCT, Prefs.D_GREEN_PCT, Prefs.GREEN_STEPS, " %");
+        stepper(ent, "Kemiripan minimal", "Kalau mencocokkan contoh: seberapa mirip supaya ditekan.", Prefs.MIN_MATCH, Prefs.D_MIN_MATCH, Prefs.MATCH_STEPS, " %");
+        stepper(ent, "Batas hijau", "Bagian kotak yang harus hijau terang supaya dianggap Enter Bunker.", Prefs.GREEN_PCT, Prefs.D_GREEN_PCT, Prefs.GREEN_STEPS, " %");
         toggle(ent, "Gambar terbalik", "Nyalakan hanya kalau pratinjau di bawah tampak terbalik.", Prefs.FLIP, false);
         LinearLayout refBtns = row(ent);
         refBtns.setPadding(0, dp(10), 0, 0);
@@ -258,6 +259,8 @@ public class MainActivity extends Activity {
         boolean boxSet = sp.getInt(Prefs.BOX_W, 0) >= 10;
         step(stBox, boxSet, "Kotak Enter Bunker sudah diatur", "Kotak Enter Bunker: atur di panel (Atur kotak)");
         Object[] rE = Prefs.ref(sp, Prefs.REF_ENTER), rR = Prefs.ref(sp, Prefs.REF_REVIVE);
+        boolean useSamples = sp.getBoolean(Prefs.USE_SAMPLES, false);
+        stSample.setVisibility(useSamples ? View.VISIBLE : View.GONE);
         step(stSample, rE != null, "Contoh Enter tersimpan (" + ((char) (rE != null ? rE[0] : 'g') == 'g' ? "mode hijau" : "mode gambar") + ")"
                         + (rR != null ? ", contoh Revive juga" : ", contoh Revive belum (disarankan)"),
                 "Contoh Enter: belum (panel > Simpan Enter saat Enter Bunker terlihat)");
@@ -288,6 +291,7 @@ public class MainActivity extends Activity {
         } else {
             String verdict;
             if (State.isEnter) verdict = "Enter Bunker TERLIHAT (ditekan)";
+            else if (!useSamples) verdict = "belum cukup hijau (batas " + sp.getInt(Prefs.GREEN_PCT, Prefs.D_GREEN_PCT) + "%)";
             else if (State.matchEnter >= 0) verdict = "bukan Enter Bunker / kurang mirip";
             else if (State.inside) verdict = "di dalam bunker (merah)";
             else verdict = "tidak ada";

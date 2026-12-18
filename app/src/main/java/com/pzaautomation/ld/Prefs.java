@@ -32,13 +32,19 @@ public final class Prefs {
 
     /** Periksa kotak setiap (ms). */
     public static final String CHECK_MS = "check_ms";
-    public static final int D_CHECK_MS = 80;
+    public static final int D_CHECK_MS = 50;
     public static final int[] CHECK_STEPS = { 30, 50, 80, 100, 150, 200, 300 };
 
     /** Minimal bagian kotak yang hijau terang (mode hijau, persen). */
     public static final String GREEN_PCT = "green_pct";
     public static final int D_GREEN_PCT = 10;
     public static final int[] GREEN_STEPS = { 3, 5, 8, 10, 15, 20, 30, 40 };
+
+    /**
+     * Cocokkan dengan contoh Enter / Revive yang disimpan (lebih lambat, hanya perlu kalau ada tampilan hijau lain
+     * di kotak). Mati (bawaan) = tekan begitu kotak cukup hijau terang, di gambar pertama.
+     */
+    public static final String USE_SAMPLES = "use_samples";
 
     /** Kemiripan minimal dengan contoh Enter supaya tombol ditekan (persen). */
     public static final String MIN_MATCH = "min_match";
