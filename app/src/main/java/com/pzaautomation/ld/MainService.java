@@ -965,9 +965,9 @@ public class MainService extends Service {
         title = text(12, TXT_SEC, false);
         title.setText("\u2630  PZAautomation LD");
         title.setPadding(dp(2), dp(8), dp(6), dp(8));
-        TextView min = chip("\u2014", 13, BTN, Color.WHITE);
+        GlyphView min = new GlyphView(this, GlyphView.MIN, Color.WHITE, BTN, 32);
         min.setOnClickListener(v -> { haptic(v); minimizePanel(); });
-        TextView close = chip("\u2715", 13, 0xFF5D2020, Color.WHITE);
+        GlyphView close = new GlyphView(this, GlyphView.CLOSE, Color.WHITE, 0xFF5D2020, 32);
         close.setOnClickListener(v -> {
             haptic(v);
             toast("Semua dihentikan. Buka aplikasi dan tekan Mulai untuk memakai lagi.");
@@ -1137,13 +1137,14 @@ public class MainService extends Service {
         mini = row();
         mini.setPadding(dp(4), dp(4), dp(4), dp(4));
         mini.setBackground(rounded(BG_PANEL, 18));
-        TextView grip = chip("\u2807", 15, 0x00000000, TXT_SEC);
-        grip.setPadding(dp(6), dp(6), dp(6), dp(6));
+        GlyphView grip = new GlyphView(this, GlyphView.GRIP, TXT_SEC, 0x00000000, 30);
         mini.addView(grip);
         for (int i = 0; i < 4; i++) {
             final int k = i;
             TextView b = chip(SHORT[i], 12, CARD_OFF, Color.WHITE);
-            b.setPadding(dp(9), dp(6), dp(9), dp(6));
+            b.setPadding(dp(9), 0, dp(9), 0);
+            b.setMinHeight(dp(30));
+            b.setHeight(dp(30));
             b.setOnClickListener(v -> {
                 haptic(v);
                 if (k == 0) toggleEnter(); else toggleList(k);
@@ -1151,8 +1152,7 @@ public class MainService extends Service {
             miniBtn[i] = b;
             mini.addView(b, wrap(i == 0 ? 2 : 4));
         }
-        TextView open = chip("\u2922", 14, BTN, Color.WHITE);
-        open.setPadding(dp(9), dp(5), dp(9), dp(5));
+        GlyphView open = new GlyphView(this, GlyphView.EXPAND, Color.WHITE, BTN, 30);
         open.setOnClickListener(v -> { haptic(v); restorePanel(); });
         mini.addView(open, wrap(4));
         Arrays.fill(miniShown, -1);
