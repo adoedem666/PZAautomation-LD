@@ -1059,7 +1059,9 @@ public class MainService extends Service {
 
         // isi di bawah judul bisa digulir kalau lebih tinggi dari layar (resolusi LDPlayer kecil)
         bodyScroll = new CappedScroll(this);
-        bodyScroll.setVerticalScrollBarEnabled(true);
+        // tanpa scrollbar: di Android 9 klik mouse (LDPlayer) di tepi kanan ditangkap oleh scrollbar,
+        // sehingga tombol [+] dan + di tepi kanan tidak bisa diklik. Gulir tetap bisa (roda mouse / tarik).
+        bodyScroll.setVerticalScrollBarEnabled(false);
         bodyScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
