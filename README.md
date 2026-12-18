@@ -6,7 +6,7 @@ The touch version for normal phones is the separate PZAautomation app.
 
 | Feature | What it does | Default |
 |---|---|---|
-| **Auto Enter Bunker** | Watches a yellow box. The first frame the box is bright green enough (the Enter Bunker button showing), it presses the key: no waiting for a match. Waits a cooldown after every press so it can't bounce you back out. Optional: match against saved **Enter** / **Revive** samples instead (slower; only needed if something else green shows in the box). | **F**, 100 ms press, 1000 ms cooldown, checks every 50 ms |
+| **Auto Enter Bunker** | Watches a yellow box. The first frame the box is bright green enough (the Enter Bunker button showing), it presses the key: no waiting for a match. Waits a cooldown after every press so it can't bounce you back out. Optional: match against saved **Enter** / **Revive** samples instead (slower; only needed if something else green shows in the box). | **F**, 100 ms press, 1000 ms cooldown, checks every new screen frame |
 | **Walk** | Holds 1–4 keys non-stop (W + D = diagonal). | **W** |
 | **Auto hold** | Holds 1–5 keys non-stop. | pick keys |
 | **Auto tap** | Taps 1–5 keys every N ms, one after another or all at once. Keys being held by Walk / Hold are skipped. | 200 ms, 80 ms press |

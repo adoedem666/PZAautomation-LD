@@ -147,7 +147,7 @@ public class MainActivity extends Activity {
         stepper(ent, "Lama tekan", "Berapa lama tombol ditekan.", Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS, Prefs.ENTER_PRESS_STEPS, " ms");
         stepper(ent, "Jeda setelah tekan", "Tidak menekan lagi selama ini, supaya tidak langsung keluar lagi.",
                 Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN, Prefs.ENTER_COOLDOWN_STEPS, " ms");
-        stepper(ent, "Periksa kotak tiap", "Lebih kecil = lebih cepat bereaksi, sedikit lebih berat.", Prefs.CHECK_MS, Prefs.D_CHECK_MS, Prefs.CHECK_STEPS, " ms");
+        stepper(ent, "Jarak periksa kotak", "0 = setiap gambar baru dari layar (tercepat, tetap ringan). Naikkan hanya kalau LDPlayer terasa berat.", Prefs.CHECK_MS, Prefs.D_CHECK_MS, Prefs.CHECK_STEPS, " ms");
         stepper(ent, "Kemiripan minimal", "Kalau mencocokkan contoh: seberapa mirip supaya ditekan.", Prefs.MIN_MATCH, Prefs.D_MIN_MATCH, Prefs.MATCH_STEPS, " %");
         stepper(ent, "Batas hijau", "Bagian kotak yang harus hijau terang supaya dianggap Enter Bunker.", Prefs.GREEN_PCT, Prefs.D_GREEN_PCT, Prefs.GREEN_STEPS, " %");
         toggle(ent, "Gambar terbalik", "Nyalakan hanya kalau pratinjau di bawah tampak terbalik.", Prefs.FLIP, false);
@@ -210,11 +210,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        State.previewWanted = true;
         h.post(refresher);
     }
 
     @Override
     protected void onPause() {
+        State.previewWanted = false;
         h.removeCallbacks(refresher);
         super.onPause();
     }

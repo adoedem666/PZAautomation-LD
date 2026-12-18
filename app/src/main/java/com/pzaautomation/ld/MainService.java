@@ -56,7 +56,7 @@ public class MainService extends Service {
     public static final String ACTION_STOP = "com.pzaautomation.ld.STOP";
     public static final String ACTION_SHOW = "com.pzaautomation.ld.SHOW";
     private static final String CHANNEL = "main";
-    private static final int MAX_SIDE = 640;
+    private static final int MAX_SIDE = 480;   // cukup untuk melihat warna tombol; lebih kecil = lebih ringan
     private static final int FRESH_FRAMES = 2;
 
     public static volatile MainService instance;
@@ -78,6 +78,9 @@ public class MainService extends Service {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         instance = this;
         alive = true;
+        frameThread = new android.os.HandlerThread("frames");
+        frameThread.start();
+        frameHandler = new Handler(frameThread.getLooper());
         keys = new KeyEngine(this);
         keys.start();
         engine = new Thread(this::engineLoop, "enter-bunker");
@@ -145,6 +148,7 @@ public class MainService extends Service {
         if (keys != null) keys.stop();
         Root.stop();
         stopCapture();
+        if (frameThread != null) frameThread.quitSafely();
         main.post(this::removeAllOverlays);
         instance = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
@@ -185,6 +189,7 @@ public class MainService extends Service {
             synchronized (this) {
                 computeSizes();
                 reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
+                reader.setOnImageAvailableListener(frameListener, frameHandler);
                 vd = projection.createVirtualDisplay("pza-ld", capW, capH, dpi,
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
                 paused = false;
@@ -232,6 +237,7 @@ public class MainService extends Service {
         computeSizes();
         ImageReader old = reader;
         reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
+        reader.setOnImageAvailableListener(frameListener, frameHandler);
         vd.resize(capW, capH, dpi);
         vd.setSurface(paused ? null : reader.getSurface());
         try { old.close(); } catch (Exception ignored) { }
@@ -246,6 +252,26 @@ public class MainService extends Service {
                 Image old = reader.acquireLatestImage();
                 if (old != null) old.close();
             } catch (Exception ignored) { }
+        }
+    }
+
+    // gambar baru dari layar -> mesin langsung bangun (tidak menunggu jadwal periksa berikutnya)
+    private final Object frameLock = new Object();
+    private boolean frameReady = false;
+    private android.os.HandlerThread frameThread;
+    private Handler frameHandler;
+    private final ImageReader.OnImageAvailableListener frameListener = r -> {
+        synchronized (frameLock) {
+            frameReady = true;
+            frameLock.notifyAll();
+        }
+    };
+
+    /** Tunggu sampai ada gambar baru (paling lama ms). */
+    private void waitFrame(long ms) throws InterruptedException {
+        synchronized (frameLock) {
+            if (!frameReady) frameLock.wait(ms);
+            frameReady = false;
         }
     }
 
@@ -285,15 +311,37 @@ public class MainService extends Service {
         return g >= 140 && g - r >= 60 && g - b >= 60;
     }
 
-    /** Baca kotak: persen hijau / merah, pola tulisan di tombol hijau (mode hijau), dan gambar kecil kotak (mode gambar). */
-    private void scanBox(Image image, Rect c, boolean flip) {
+    /**
+     * Baca kotak. Cepat (full = false): hanya hitung persen hijau / merah, itu saja yang dibutuhkan untuk menekan F.
+     * Lengkap (full = true, untuk contoh / pratinjau): juga pola tulisan di tombol hijau, gambar kecil kotak, dan piksel.
+     */
+    private void scanBox(Image image, Rect c, boolean flip, boolean full) {
         int w = image.getWidth(), h = image.getHeight();
         Image.Plane pl = image.getPlanes()[0];
         ByteBuffer buf = pl.getBuffer().duplicate();
         int rs = pl.getRowStride(), ps = pl.getPixelStride();
         int cw = c.width(), ch = c.height();
-        if (pxBuf.length < cw * ch) pxBuf = new int[cw * ch];
         if (rowBuf.length < cw * ps) rowBuf = new byte[cw * ps];
+        int rx0 = flip ? w - c.right : c.left;
+        if (!full) {
+            int green = 0, red = 0;
+            for (int y = 0; y < ch; y++) {
+                int ry = flip ? h - 1 - (c.top + y) : c.top + y;
+                buf.position(ry * rs + rx0 * ps);
+                buf.get(rowBuf, 0, cw * ps);
+                for (int o = 0, end = cw * ps; o < end; o += ps) {
+                    int r = rowBuf[o] & 0xFF, g = rowBuf[o + 1] & 0xFF, b = rowBuf[o + 2] & 0xFF;
+                    if (isGreen(r, g, b)) green++;
+                    else if (r >= 170 && g <= 80 && b <= 80) red++;
+                }
+            }
+            int total = Math.max(1, cw * ch);
+            greenPct = green * 100 / total;
+            redPct = red * 100 / total;
+            featOk = false;
+            return;
+        }
+        if (pxBuf.length < cw * ch) pxBuf = new int[cw * ch];
         if (colCnt.length < cw) colCnt = new int[cw];
         if (rowCnt.length < ch) rowCnt = new int[ch];
         Arrays.fill(colCnt, 0, cw, 0);
@@ -301,7 +349,6 @@ public class MainService extends Service {
         final int GW = Prefs.GRID_W, GH = Prefs.GRID_H;
         long[] sum = new long[GW * GH * 3];
         int[] cnt = new int[GW * GH];
-        int rx0 = flip ? w - c.right : c.left;
         int green = 0, red = 0;
         for (int y = 0; y < ch; y++) {
             int ry = flip ? h - 1 - (c.top + y) : c.top + y;
@@ -400,7 +447,7 @@ public class MainService extends Service {
             return;
         }
         try {
-            scanBox(im, box, sp.getBoolean(Prefs.FLIP, false));
+            scanBox(im, box, sp.getBoolean(Prefs.FLIP, false), true);
         } finally {
             im.close();
         }
@@ -437,7 +484,8 @@ public class MainService extends Service {
         while (alive) {
             long start = State.now();
             SharedPreferences sp = Prefs.get(this);
-            int checkMs = Math.max(20, sp.getInt(Prefs.CHECK_MS, Prefs.D_CHECK_MS));
+            int checkMs = Math.max(0, sp.getInt(Prefs.CHECK_MS, Prefs.D_CHECK_MS));
+            boolean waitNewFrame = false;
             try {
                 int req = sampleReq;
                 if (req != 0 && State.capturing) { // menunggu rekam layar kalau belum aktif
@@ -445,7 +493,9 @@ public class MainService extends Service {
                     takeSample(req, sp);
                     continue;
                 }
-                boolean needWatch = State.enterOn || !sp.getBoolean(Prefs.KEEP_INSIDE, true);
+                // rekam layar hanya jalan kalau perlu: Enter nyala, atau Walk / Hold harus dilepas di dalam bunker
+                boolean needWatch = State.enterOn
+                        || (!sp.getBoolean(Prefs.KEEP_INSIDE, true) && (State.walkOn || State.holdOn));
                 if (!State.capturing || !needWatch) {
                     setPaused(true);
                     State.inside = false;
@@ -464,15 +514,18 @@ public class MainService extends Service {
                     continue;
                 }
                 boolean useSamples = sp.getBoolean(Prefs.USE_SAMPLES, false);
-                Object[] refE = Prefs.ref(sp, Prefs.REF_ENTER);
-                Object[] refR = Prefs.ref(sp, Prefs.REF_REVIVE);
+                Object[] refE = useSamples ? Prefs.ref(sp, Prefs.REF_ENTER) : null;
+                Object[] refR = useSamples ? Prefs.ref(sp, Prefs.REF_REVIVE) : null;
                 int minPct = Math.max(1, sp.getInt(Prefs.GREEN_PCT, Prefs.D_GREEN_PCT));
                 int minMatch = sp.getInt(Prefs.MIN_MATCH, Prefs.D_MIN_MATCH);
 
+                waitNewFrame = true;
                 Image im = acquire();
                 if (im != null) {
+                    long t0 = State.now();
+                    boolean preview = State.previewWanted && t0 - lastPreview > 1000;
                     try {
-                        scanBox(im, box, sp.getBoolean(Prefs.FLIP, false));
+                        scanBox(im, box, sp.getBoolean(Prefs.FLIP, false), useSamples || preview);
                     } finally {
                         im.close();
                     }
@@ -494,20 +547,19 @@ public class MainService extends Service {
                     } else if (!other) {
                         otherLogged = false;
                     }
-                    long now = State.now();
-                    if (now - lastPreview > 1000) {
-                        lastPreview = now;
+                    if (preview) {
+                        lastPreview = t0;
                         int cw = box.width(), ch = box.height();
                         State.boxPreview = Bitmap.createBitmap(pxBuf, 0, cw, cw, ch, Bitmap.Config.ARGB_8888);
                     }
                 }
-                if (!State.enterOn) continue;
-                if (useSamples && refE == null) {
+                if (!State.enterOn) {
+                    // hanya melihat merah untuk "Di bunker: LEPAS" (tidak berputar tanpa jeda)
+                } else if (useSamples && refE == null) {
                     State.enterStatus = "simpan contoh Enter dulu";
                     Thread.sleep(300);
                     continue;
-                }
-                if (!visible) {
+                } else if (!visible) {
                     if (appearancePressed) State.log(State.inside ? "Masuk bunker (merah terlihat)" : "Enter Bunker hilang");
                     appearancePressed = false;
                     freshSincePress = 0;
@@ -543,6 +595,8 @@ public class MainService extends Service {
             try {
                 long wait = checkMs - (State.now() - start);
                 if (wait > 0) Thread.sleep(wait);
+                // lalu langsung periksa begitu ada gambar baru (tanpa menunggu jadwal); maks. 250 ms
+                if (waitNewFrame) waitFrame(250);
             } catch (InterruptedException e) {
                 break;
             }

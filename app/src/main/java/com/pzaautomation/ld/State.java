@@ -28,6 +28,8 @@ public final class State {
     public static volatile int matchEnter = -1, matchRevive = -1;
     public static volatile boolean isEnter = false;
     public static volatile android.graphics.Bitmap boxPreview = null;
+    /** Layar aplikasi terbuka: baru buat gambar pratinjau kotak kalau ada yang melihat. */
+    public static volatile boolean previewWanted = false;
 
     public static void setEnter(boolean on) {
         if (enterOn == on) return;

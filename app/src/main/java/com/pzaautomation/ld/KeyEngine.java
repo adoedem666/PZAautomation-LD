@@ -88,6 +88,7 @@ public final class KeyEngine {
                     }
                 }
 
+                boolean busy;
                 synchronized (held) {
                     if (!root) {
                         held.clear(); // helper mati = semua tombol sudah lepas
@@ -99,8 +100,10 @@ public final class KeyEngine {
                             if (!held.contains(k) && Root.down(k)) held.add(k);
                         }
                     }
+                    busy = !held.isEmpty();
                 }
-                Thread.sleep(50);
+                // cepat bereaksi saat dipakai, santai saat semua mati
+                Thread.sleep(busy || State.walkOn || State.holdOn ? 50 : 150);
             } catch (InterruptedException e) {
                 break;
             } catch (Throwable e) {

@@ -30,10 +30,10 @@ public final class Prefs {
     public static final int D_ENTER_COOLDOWN = 1000;
     public static final int[] ENTER_COOLDOWN_STEPS = { 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000 };
 
-    /** Periksa kotak setiap (ms). */
+    /** Jarak minimal antar pemeriksaan kotak (ms). 0 = periksa setiap gambar baru dari layar (tercepat). */
     public static final String CHECK_MS = "check_ms";
-    public static final int D_CHECK_MS = 50;
-    public static final int[] CHECK_STEPS = { 30, 50, 80, 100, 150, 200, 300 };
+    public static final int D_CHECK_MS = 0;
+    public static final int[] CHECK_STEPS = { 0, 16, 30, 50, 80, 100, 150, 200, 300 };
 
     /** Minimal bagian kotak yang hijau terang (mode hijau, persen). */
     public static final String GREEN_PCT = "green_pct";
