@@ -1,0 +1,1413 @@
+package com.pzaautomation.ld;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Point;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Layanan utama PZAautomation LD (berjalan di depan, dengan notifikasi):
+ * - root helper + KeyEngine (Walk, Auto hold, Auto tap),
+ * - rekam layar kecil + Auto Enter Bunker (tekan F saat tombol / tulisan Enter Bunker terlihat di kotak kuning),
+ * - panel melayang, bar kecil, pemilih tombol, dan pengatur kotak.
+ */
+public class MainService extends Service {
+
+    public static final String EXTRA_CODE = "code", EXTRA_DATA = "data", EXTRA_START_ENTER = "start_enter";
+    public static final String ACTION_STOP = "com.pzaautomation.ld.STOP";
+    public static final String ACTION_SHOW = "com.pzaautomation.ld.SHOW";
+    private static final String CHANNEL = "main";
+    private static final int MAX_SIDE = 640;
+    private static final int FRESH_FRAMES = 2;
+
+    public static volatile MainService instance;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private WindowManager wm;
+    private KeyEngine keys;
+    private volatile boolean alive = false;
+
+    // ================================================================== siklus hidup
+
+    @Override
+    public IBinder onBind(Intent intent) { return null; }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        CrashLog.install(this);
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        instance = this;
+        alive = true;
+        keys = new KeyEngine(this);
+        keys.start();
+        engine = new Thread(this::engineLoop, "enter-bunker");
+        engine.setDaemon(true);
+        engine.start();
+        new Thread(() -> Root.start(this)).start();
+        State.log("PZAautomation LD aktif");
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startAsForeground(intent != null && intent.hasExtra(EXTRA_DATA));
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            stopEverything();
+            return START_NOT_STICKY;
+        }
+        if (intent != null && intent.hasExtra(EXTRA_DATA) && projection == null) {
+            startCapture(intent);
+        }
+        if (intent != null && intent.getBooleanExtra(EXTRA_START_ENTER, false) && State.capturing) {
+            State.setEnter(true);
+        }
+        showPanel();
+        return START_NOT_STICKY;
+    }
+
+    private void startAsForeground(boolean withCapture) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "PZAautomation LD", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent piPanel = PendingIntent.getService(this, 1,
+                new Intent(this, MainService.class).setAction(ACTION_SHOW),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent piStop = PendingIntent.getService(this, 2,
+                new Intent(this, MainService.class).setAction(ACTION_STOP),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Icon ic = Icon.createWithResource(this, android.R.drawable.ic_menu_view);
+        Notification n = new Notification.Builder(this, CHANNEL)
+                .setContentTitle("PZAautomation LD aktif")
+                .setContentText("Ketuk untuk menampilkan panel")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setOngoing(true)
+                .setContentIntent(piPanel)
+                .addAction(new Notification.Action.Builder(ic, "Tampilkan panel", piPanel).build())
+                .addAction(new Notification.Action.Builder(ic, "Stop semua", piStop).build())
+                .build();
+        if (Build.VERSION.SDK_INT >= 29 && (withCapture || projection != null)) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        } else {
+            startForeground(1, n);
+        }
+    }
+
+    /** Stop semua: fitur mati, tombol dilepas, panel ditutup, layanan berhenti. */
+    public void stopEverything() {
+        State.stopAll();
+        main.post(this::removeAllOverlays);
+        stopSelf();
+    }
+
+    @Override
+    public void onDestroy() {
+        alive = false;
+        State.stopAll();
+        if (engine != null) engine.interrupt();
+        if (keys != null) keys.stop();
+        Root.stop();
+        stopCapture();
+        main.post(this::removeAllOverlays);
+        instance = null;
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        State.log("PZAautomation LD berhenti");
+        super.onDestroy();
+    }
+
+    void toast(String msg) {
+        main.post(() -> Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show());
+    }
+
+    // ================================================================== rekam layar
+
+    private MediaProjection projection;
+    private VirtualDisplay vd;
+    private ImageReader reader;
+    private Thread engine;
+    private int realW, realH, capW, capH, dpi;
+    private boolean paused = false;
+
+    private void startCapture(Intent intent) {
+        try {
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            Intent data = intent.getParcelableExtra(EXTRA_DATA);
+            projection = mpm.getMediaProjection(intent.getIntExtra(EXTRA_CODE, 0), data);
+            if (projection == null) return;
+            projection.registerCallback(new MediaProjection.Callback() {
+                @Override public void onStop() {
+                    main.post(() -> {
+                        stopCapture();
+                        if (State.enterOn) {
+                            State.setEnter(false);
+                            toast("Rekam layar berhenti. Auto Enter Bunker dimatikan.");
+                        }
+                    });
+                }
+            }, main);
+            synchronized (this) {
+                computeSizes();
+                reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
+                vd = projection.createVirtualDisplay("pza-ld", capW, capH, dpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
+                paused = false;
+            }
+            State.capturing = true;
+            State.log("Rekam layar aktif");
+        } catch (Exception e) {
+            State.log("Gagal merekam layar: " + e.getMessage());
+            stopCapture();
+        }
+    }
+
+    private synchronized void stopCapture() {
+        State.capturing = false;
+        State.inside = false;
+        try { if (vd != null) vd.release(); } catch (Exception ignored) { }
+        try { if (reader != null) reader.close(); } catch (Exception ignored) { }
+        try { if (projection != null) projection.stop(); } catch (Exception ignored) { }
+        vd = null;
+        reader = null;
+        projection = null;
+    }
+
+    private Point realSize() {
+        DisplayManager dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        Point p = new Point();
+        dm.getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
+        return p;
+    }
+
+    private void computeSizes() {
+        Point p = realSize();
+        realW = p.x;
+        realH = p.y;
+        float s = Math.min(1f, (float) MAX_SIDE / Math.max(realW, realH));
+        capW = Math.max(2, (Math.round(realW * s) / 2) * 2);
+        capH = Math.max(2, (Math.round(realH * s) / 2) * 2);
+        dpi = Math.max(80, Math.round(getResources().getDisplayMetrics().densityDpi * s));
+    }
+
+    private synchronized void checkSize() {
+        if (vd == null) return;
+        Point p = realSize();
+        if (p.x == realW && p.y == realH) return;
+        computeSizes();
+        ImageReader old = reader;
+        reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
+        vd.resize(capW, capH, dpi);
+        vd.setSurface(paused ? null : reader.getSurface());
+        try { old.close(); } catch (Exception ignored) { }
+    }
+
+    private synchronized void setPaused(boolean p) {
+        if (p == paused || vd == null || reader == null) return;
+        paused = p;
+        try { vd.setSurface(p ? null : reader.getSurface()); } catch (Exception ignored) { }
+        if (!p) {
+            try {
+                Image old = reader.acquireLatestImage();
+                if (old != null) old.close();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private Image acquire() {
+        ImageReader r;
+        synchronized (this) { r = reader; }
+        if (r == null) return null;
+        try {
+            return r.acquireLatestImage();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ================================================================== isi kotak
+
+    private Rect boxInCapture(SharedPreferences sp) {
+        int w = sp.getInt(Prefs.BOX_W, 0), h = sp.getInt(Prefs.BOX_H, 0);
+        if (w < 10 || h < 10) return null;
+        if (sp.getInt(Prefs.BOX_SW, -1) != realW || sp.getInt(Prefs.BOX_SH, -1) != realH) return null;
+        float sx = (float) capW / realW, sy = (float) capH / realH;
+        int x = sp.getInt(Prefs.BOX_X, 0), y = sp.getInt(Prefs.BOX_Y, 0);
+        Rect r = new Rect(Math.round(x * sx), Math.round(y * sy), Math.round((x + w) * sx), Math.round((y + h) * sy));
+        if (!r.intersect(0, 0, capW, capH) || r.width() < 4 || r.height() < 4) return null;
+        return r;
+    }
+
+    private int[] pxBuf = new int[0];
+    private byte[] rowBuf = new byte[0];
+    private int[] colCnt = new int[0], rowCnt = new int[0];
+    private int greenPct, redPct;
+    private boolean featOk;
+    private final byte[] feat = new byte[Prefs.GRID_W * Prefs.GRID_H];
+    private final byte[] img = new byte[Prefs.GRID_W * Prefs.GRID_H * 3];
+
+    private static boolean isGreen(int r, int g, int b) {
+        return g >= 140 && g - r >= 60 && g - b >= 60;
+    }
+
+    /** Baca kotak: persen hijau / merah, pola tulisan di tombol hijau (mode hijau), dan gambar kecil kotak (mode gambar). */
+    private void scanBox(Image image, Rect c, boolean flip) {
+        int w = image.getWidth(), h = image.getHeight();
+        Image.Plane pl = image.getPlanes()[0];
+        ByteBuffer buf = pl.getBuffer().duplicate();
+        int rs = pl.getRowStride(), ps = pl.getPixelStride();
+        int cw = c.width(), ch = c.height();
+        if (pxBuf.length < cw * ch) pxBuf = new int[cw * ch];
+        if (rowBuf.length < cw * ps) rowBuf = new byte[cw * ps];
+        if (colCnt.length < cw) colCnt = new int[cw];
+        if (rowCnt.length < ch) rowCnt = new int[ch];
+        Arrays.fill(colCnt, 0, cw, 0);
+        Arrays.fill(rowCnt, 0, ch, 0);
+        final int GW = Prefs.GRID_W, GH = Prefs.GRID_H;
+        long[] sum = new long[GW * GH * 3];
+        int[] cnt = new int[GW * GH];
+        int rx0 = flip ? w - c.right : c.left;
+        int green = 0, red = 0;
+        for (int y = 0; y < ch; y++) {
+            int ry = flip ? h - 1 - (c.top + y) : c.top + y;
+            buf.position(ry * rs + rx0 * ps);
+            buf.get(rowBuf, 0, cw * ps);
+            int gy = y * GH / ch;
+            for (int k = 0; k < cw; k++) {
+                int o = k * ps;
+                int r = rowBuf[o] & 0xFF, g = rowBuf[o + 1] & 0xFF, b = rowBuf[o + 2] & 0xFF;
+                int x = flip ? cw - 1 - k : k;
+                pxBuf[y * cw + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                int cell = gy * GW + x * GW / cw;
+                sum[cell * 3] += r;
+                sum[cell * 3 + 1] += g;
+                sum[cell * 3 + 2] += b;
+                cnt[cell]++;
+                if (isGreen(r, g, b)) {
+                    green++;
+                    colCnt[x]++;
+                    rowCnt[y]++;
+                } else if (r >= 170 && g <= 80 && b <= 80) {
+                    red++;
+                }
+            }
+        }
+        for (int i = 0; i < cnt.length; i++) {
+            int n = Math.max(1, cnt[i]);
+            img[i * 3] = (byte) (sum[i * 3] / n);
+            img[i * 3 + 1] = (byte) (sum[i * 3 + 1] / n);
+            img[i * 3 + 2] = (byte) (sum[i * 3 + 2] / n);
+        }
+        int total = Math.max(1, cw * ch);
+        greenPct = green * 100 / total;
+        redPct = red * 100 / total;
+        featOk = green > 0 && buttonPattern(cw, ch);
+    }
+
+    private boolean buttonPattern(int cw, int ch) {
+        int maxC = 0, maxR = 0;
+        for (int x = 0; x < cw; x++) maxC = Math.max(maxC, colCnt[x]);
+        for (int y = 0; y < ch; y++) maxR = Math.max(maxR, rowCnt[y]);
+        int tc = Math.max(1, maxC / 4), tr = Math.max(1, maxR / 4);
+        int x0 = 0, x1 = cw - 1, y0 = 0, y1 = ch - 1;
+        while (x0 < cw && colCnt[x0] < tc) x0++;
+        while (x1 > x0 && colCnt[x1] < tc) x1--;
+        while (y0 < ch && rowCnt[y0] < tr) y0++;
+        while (y1 > y0 && rowCnt[y1] < tr) y1--;
+        int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+        if (x0 >= cw || y0 >= ch || bw < 12 || bh < 5) return false;
+        final int GW = Prefs.GRID_W, GH = Prefs.GRID_H;
+        int[] tot = new int[GW * GH], non = new int[GW * GH];
+        for (int y = y0; y <= y1; y++) {
+            int gy = (y - y0) * GH / bh;
+            for (int x = x0; x <= x1; x++) {
+                int p = pxBuf[y * cw + x];
+                int cell = gy * GW + (x - x0) * GW / bw;
+                tot[cell]++;
+                if (!isGreen((p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF)) non[cell]++;
+            }
+        }
+        for (int i = 0; i < feat.length; i++) feat[i] = (byte) (tot[i] == 0 ? 0 : Math.min(255, non[i] * 255 / tot[i]));
+        return true;
+    }
+
+    /** Kemiripan kotak sekarang dengan contoh (-1 kalau contoh tidak ada / tidak bisa dibandingkan). */
+    private int matchRef(Object[] ref, int minPct) {
+        if (ref == null) return -1;
+        if ((char) ref[0] == 'g') {
+            if (greenPct < minPct || !featOk) return -1;
+            return Prefs.greenSimilarity(feat, (byte[]) ref[1]);
+        }
+        return Prefs.imageSimilarity(img, (byte[]) ref[1]);
+    }
+
+    // ================================================================== simpan contoh
+
+    /** 1 = simpan contoh Enter Bunker, 2 = simpan contoh Revive. Dikerjakan oleh mesin utama. */
+    public static volatile int sampleReq = 0;
+
+    private void takeSample(int which, SharedPreferences sp) throws InterruptedException {
+        String name = which == 1 ? "Enter Bunker" : "Revive";
+        setPaused(false);
+        checkSize();
+        Rect box = boxInCapture(sp);
+        if (box == null) {
+            toast("Atur dulu kotak kuning (Atur kotak).");
+            return;
+        }
+        Image old = acquire();
+        if (old != null) old.close();
+        Image im = null;
+        long until = State.now() + 1500;
+        while (State.now() < until && (im = acquire()) == null) Thread.sleep(30);
+        if (im == null) {
+            toast("Belum ada gambar baru dari layar. Coba lagi.");
+            return;
+        }
+        try {
+            scanBox(im, box, sp.getBoolean(Prefs.FLIP, false));
+        } finally {
+            im.close();
+        }
+        int minPct = Math.max(1, sp.getInt(Prefs.GREEN_PCT, Prefs.D_GREEN_PCT));
+        String data;
+        String mode;
+        if (greenPct >= minPct && featOk) {
+            data = "g:" + Prefs.encode(feat);
+            mode = "mode hijau";
+        } else {
+            data = "i:" + Prefs.encode(img);
+            mode = "mode gambar (tidak ada tombol hijau terang)";
+        }
+        sp.edit().putString(which == 1 ? Prefs.REF_ENTER : Prefs.REF_REVIVE, data).apply();
+        Object[] other = Prefs.ref(sp, which == 1 ? Prefs.REF_REVIVE : Prefs.REF_ENTER);
+        int sim = matchRef(other, minPct);
+        String msg = "Contoh " + name + " tersimpan, " + mode + ".";
+        if (sim >= 90) {
+            msg += " Tapi hampir sama dengan contoh " + (which == 1 ? "Revive" : "Enter") + " (" + sim
+                    + "%). Mungkin tombol yang salah: simpan ulang.";
+        } else if (sim >= 0) {
+            msg += " Mirip contoh " + (which == 1 ? "Revive" : "Enter") + " " + sim + "% (makin kecil makin baik).";
+        }
+        State.log("Contoh " + name + " disimpan (" + mode + ")");
+        toast(msg);
+    }
+
+    // ================================================================== mesin Auto Enter Bunker
+
+    private void engineLoop() {
+        boolean visible = false, appearancePressed = false, otherLogged = false;
+        int freshSincePress = 0;
+        long lastPressAt = 0, lastPreview = 0;
+        while (alive) {
+            long start = State.now();
+            SharedPreferences sp = Prefs.get(this);
+            int checkMs = Math.max(20, sp.getInt(Prefs.CHECK_MS, Prefs.D_CHECK_MS));
+            try {
+                int req = sampleReq;
+                if (req != 0 && State.capturing) { // menunggu rekam layar kalau belum aktif
+                    sampleReq = 0;
+                    takeSample(req, sp);
+                    continue;
+                }
+                boolean needWatch = State.enterOn || !sp.getBoolean(Prefs.KEEP_INSIDE, true);
+                if (!State.capturing || !needWatch) {
+                    setPaused(true);
+                    State.inside = false;
+                    State.isEnter = false;
+                    visible = false;
+                    appearancePressed = false;
+                    Thread.sleep(150);
+                    continue;
+                }
+                setPaused(false);
+                checkSize();
+                Rect box = boxInCapture(sp);
+                if (box == null) {
+                    State.enterStatus = "kotak belum diatur";
+                    Thread.sleep(300);
+                    continue;
+                }
+                Object[] refE = Prefs.ref(sp, Prefs.REF_ENTER);
+                Object[] refR = Prefs.ref(sp, Prefs.REF_REVIVE);
+                int minPct = Math.max(1, sp.getInt(Prefs.GREEN_PCT, Prefs.D_GREEN_PCT));
+                int minMatch = sp.getInt(Prefs.MIN_MATCH, Prefs.D_MIN_MATCH);
+
+                Image im = acquire();
+                if (im != null) {
+                    try {
+                        scanBox(im, box, sp.getBoolean(Prefs.FLIP, false));
+                    } finally {
+                        im.close();
+                    }
+                    int mE = matchRef(refE, minPct);
+                    int mR = matchRef(refR, minPct);
+                    visible = mE >= minMatch && (mR < 0 || mE > mR);
+                    State.greenPct = greenPct;
+                    State.redPct = redPct;
+                    State.matchEnter = mE;
+                    State.matchRevive = mR;
+                    State.isEnter = visible;
+                    State.inside = greenPct < minPct && redPct >= minPct;
+                    if (visible && appearancePressed) freshSincePress++;
+                    boolean other = !visible && mE >= minMatch - 15 && mR >= 0;
+                    if (other && !otherLogged) {
+                        State.log("Mirip Revive, tidak ditekan (Enter " + mE + "%, Revive " + mR + "%)");
+                        otherLogged = true;
+                    } else if (!other) {
+                        otherLogged = false;
+                    }
+                    long now = State.now();
+                    if (now - lastPreview > 1000) {
+                        lastPreview = now;
+                        int cw = box.width(), ch = box.height();
+                        State.boxPreview = Bitmap.createBitmap(pxBuf, 0, cw, cw, ch, Bitmap.Config.ARGB_8888);
+                    }
+                }
+                if (!State.enterOn) continue;
+                if (refE == null) {
+                    State.enterStatus = "simpan contoh Enter dulu";
+                    Thread.sleep(300);
+                    continue;
+                }
+                if (!visible) {
+                    if (appearancePressed) State.log(State.inside ? "Masuk bunker (merah terlihat)" : "Enter Bunker hilang");
+                    appearancePressed = false;
+                    freshSincePress = 0;
+                    State.enterStatus = State.inside ? "di dalam bunker" : "menunggu Enter Bunker";
+                } else {
+                    long now = State.now();
+                    int cooldown = Math.max(50, sp.getInt(Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN));
+                    boolean cooled = now - lastPressAt >= cooldown;
+                    boolean pressNow = cooled && (!appearancePressed || freshSincePress >= FRESH_FRAMES);
+                    if (pressNow) {
+                        int code = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
+                        int pressMs = sp.getInt(Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS);
+                        boolean ok = keys.pressEnter(code, pressMs);
+                        if (ok) State.enterPresses++;
+                        if (!appearancePressed) State.log("Enter Bunker terlihat (mirip " + State.matchEnter + "%), tekan "
+                                + Keys.name(code) + (ok ? "" : " (gagal, root?)"));
+                        appearancePressed = true;
+                        lastPressAt = State.now();
+                        freshSincePress = 0;
+                        State.enterStatus = "terlihat, menekan " + Keys.name(code);
+                    } else {
+                        State.enterStatus = cooled ? "masih terlihat, tekan lagi" : "jeda setelah tekan";
+                    }
+                }
+            } catch (InterruptedException e) {
+                break;
+            } catch (Throwable e) {
+                CrashLog.note(this, "lihat Enter Bunker", e);
+                if (e instanceof OutOfMemoryError) pxBuf = new int[0];
+                try { Thread.sleep(500); } catch (InterruptedException ie) { break; }
+            }
+            try {
+                long wait = checkMs - (State.now() - start);
+                if (wait > 0) Thread.sleep(wait);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+    }
+
+    // ================================================================== nyala / mati
+
+    private void toggleEnter() {
+        if (State.enterOn) {
+            State.setEnter(false);
+            updatePanel();
+            return;
+        }
+        SharedPreferences sp = Prefs.get(this);
+        if (sp.getInt(Prefs.BOX_W, 0) < 10) {
+            toast("Atur dulu kotak kuning di tempat Enter Bunker muncul: \"Atur kotak\".");
+            return;
+        }
+        if (Prefs.ref(sp, Prefs.REF_ENTER) == null) {
+            toast("Simpan dulu contohnya: saat Enter Bunker terlihat di kotak kuning, tekan \"Simpan Enter\".");
+            return;
+        }
+        if (!State.capturing) {
+            startActivity(new Intent(this, LaunchActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(LaunchActivity.EXTRA_START_ENTER, true));
+            return;
+        }
+        State.setEnter(true);
+        updatePanel();
+    }
+
+    private void toggleList(int i) {
+        String listKey = LIST_KEYS[i];
+        boolean on = isOn(i);
+        if (!on && Prefs.keys(Prefs.get(this), listKey).isEmpty()) {
+            toast("Belum ada tombol. Ketuk [+] di kartu " + NAMES[i] + " untuk memilih tombol.");
+            return;
+        }
+        if (i == 1) State.setWalk(!on);
+        else if (i == 2) State.setHold(!on);
+        else State.setTap(!on);
+        updatePanel();
+    }
+
+    private void saveSample(int which) {
+        if (Prefs.get(this).getInt(Prefs.BOX_W, 0) < 10) {
+            toast("Atur dulu kotak kuning: \"Atur kotak\".");
+            return;
+        }
+        sampleReq = which;
+        if (!State.capturing) {
+            startActivity(new Intent(this, LaunchActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
+    }
+
+    // ================================================================== pembantu tampilan
+
+    private static final int BG_PANEL = 0xF2161616, BTN = 0xFF3A3A3A, BTN_GREEN = 0xFF2E7D32;
+    private static final int CARD_OFF = 0xFF262626, CARD_ON = 0xFF1E5E2A, CARD_WAIT = 0xFF7A4508;
+    private static final int TXT_SEC = 0xFFB0B0B0, KEY_BG = 0xFFECEFF1, KEY_FG = 0xFF202124;
+    private static final int BOX_COLOR = 0xFFFFEB3B;
+    /** 0 = Enter, 1 = Walk, 2 = Auto hold, 3 = Auto tap. */
+    static final String[] NAMES = { "Enter Bunker", "Walk", "Auto hold", "Auto tap" };
+    private static final String[] SHORT = { "Enter", "Walk", "Hold", "Tap" };
+    private static final String[] LIST_KEYS = { null, Prefs.WALK_KEYS, Prefs.HOLD_KEYS, Prefs.TAP_KEYS };
+
+    private static boolean isOn(int i) {
+        return i == 0 ? State.enterOn : (i == 1 ? State.walkOn : (i == 2 ? State.holdOn : State.tapOn));
+    }
+
+    private static String status(int i) {
+        return i == 0 ? State.enterStatus : (i == 1 ? State.walkStatus : (i == 2 ? State.holdStatus : State.tapStatus));
+    }
+
+    /** 0 = mati, 1 = jalan, 2 = menunggu / tidak bisa jalan. */
+    private static int level(int i) {
+        if (!isOn(i)) return 0;
+        if (!State.helperOk) return 2;
+        if (i == 0) return State.capturing ? 1 : 2;
+        String s = status(i);
+        return s.startsWith("menahan") || s.startsWith("mengetuk") ? 1 : 2;
+    }
+
+    private int dp(float v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private WindowManager.LayoutParams overlayParams(int x, int y, int w, int h) {
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                w, h,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = x;
+        lp.y = y;
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        return lp;
+    }
+
+    private boolean addWindow(View v, WindowManager.LayoutParams lp) {
+        try {
+            wm.addView(v, lp);
+            return true;
+        } catch (Exception e) {
+            toast("Tidak bisa tampil di atas game. Izinkan \"Tampil di atas aplikasi lain\" untuk PZAautomation LD.");
+            return false;
+        }
+    }
+
+    private void removeWindow(View v) {
+        if (v == null || wm == null) return;
+        try { wm.removeView(v); } catch (Exception ignored) { }
+    }
+
+    private GradientDrawable rounded(int color, float radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private TextView chip(String text, float sp, int bg, int fg) {
+        TextView b = new TextView(this);
+        b.setText(text);
+        b.setTextSize(sp);
+        b.setTextColor(fg);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(10), dp(7), dp(10), dp(7));
+        b.setBackground(rounded(bg, 8));
+        b.setClickable(true);
+        return b;
+    }
+
+    private TextView keyBadge(String text) {
+        TextView b = chip(text, 13, KEY_BG, KEY_FG);
+        b.setMinWidth(dp(34));
+        b.setPadding(dp(8), dp(5), dp(8), dp(5));
+        GradientDrawable d = rounded(KEY_BG, 6);
+        d.setStroke(dp(1), 0xFF90A4AE);
+        b.setBackground(d);
+        return b;
+    }
+
+    private TextView text(float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private LinearLayout row() {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        return r;
+    }
+
+    private LinearLayout.LayoutParams fill(int topDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(topDp);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams weight(int leftDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.leftMargin = dp(leftDp);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams wrap(int leftDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(leftDp);
+        return lp;
+    }
+
+    private static void setIf(TextView t, String s) {
+        if (!s.contentEquals(t.getText())) t.setText(s);
+    }
+
+    private static void haptic(View v) {
+        try { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); } catch (Exception ignored) { }
+    }
+
+    private void keepOnScreen(View v, WindowManager.LayoutParams lp) {
+        if (v == null || lp == null || wm == null || v.getWidth() == 0) return;
+        Point real = realSize();
+        int nx = Math.max(0, Math.min(lp.x, real.x - v.getWidth()));
+        int ny = Math.max(0, Math.min(lp.y, real.y - v.getHeight()));
+        if (nx != lp.x || ny != lp.y) {
+            lp.x = nx;
+            lp.y = ny;
+            try { wm.updateViewLayout(v, lp); } catch (Exception ignored) { }
+        }
+    }
+
+    private void makeDraggable(View handle, final View window, final WindowManager.LayoutParams lp, final Runnable onDrop) {
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            float downX, downY;
+            int startX, startY;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX = lp.x;
+                        startY = lp.y;
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        lp.x = startX + Math.round(e.getRawX() - downX);
+                        lp.y = startY + Math.round(e.getRawY() - downY);
+                        try { wm.updateViewLayout(window, lp); } catch (Exception ignored) { }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (onDrop != null) window.post(onDrop);
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+    }
+
+    // ================================================================== panel
+
+    private LinearLayout panel, timesBox;
+    private WindowManager.LayoutParams panelLp;
+    private TextView title, rootLine, timesHead, insideChip, modeChip, lastLog;
+    private final LinearLayout[] cardBox = new LinearLayout[4], keyRow = new LinearLayout[4];
+    private final TextView[] cardTitle = new TextView[4], cardSt = new TextView[4];
+    private final int[] shownLevel = { -1, -1, -1, -1 };
+    private final String[] shownKeys = new String[4];
+    private int shownInside = -1, shownMode = -1;
+    private final List<Object[]> adjusters = new ArrayList<>();
+
+    private final Runnable refresher = new Runnable() {
+        @Override public void run() {
+            try {
+                updatePanel();
+            } catch (Throwable e) {
+                CrashLog.note(MainService.this, "panel", e);
+            }
+            if (panel != null) main.postDelayed(this, 300);
+        }
+    };
+
+    public void showPanel() {
+        main.post(() -> {
+            if (wm == null) return;
+            if (panel != null) {
+                if (minimized) restorePanel();
+                return;
+            }
+            buildPanel();
+            SharedPreferences sp = Prefs.get(this);
+            panelLp = overlayParams(sp.getInt(Prefs.PANEL_X, dp(12)), sp.getInt(Prefs.PANEL_Y, dp(24)),
+                    dp(320), ViewGroup.LayoutParams.WRAP_CONTENT);
+            makeDraggable(title, panel, panelLp, () -> { keepOnScreen(panel, panelLp); savePanelPos(); });
+            if (!addWindow(panel, panelLp)) {
+                panel = null;
+                return;
+            }
+            panel.post(() -> keepOnScreen(panel, panelLp));
+            main.post(refresher);
+            if (sp.getBoolean(Prefs.PANEL_MIN, false)) minimizePanel();
+        });
+    }
+
+    /** Kartu fitur: kiri = nama + status (ketuk = nyala / mati), kanan = tombol keyboard (ketuk = ganti). */
+    private LinearLayout card(int i) {
+        LinearLayout c = row();
+        c.setPadding(dp(10), dp(7), dp(8), dp(7));
+        c.setBackground(rounded(CARD_OFF, 10));
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text(13, Color.WHITE, true);
+        t.setSingleLine(true);
+        TextView s = text(10, 0xFFE0E0E0, false);
+        s.setSingleLine(true);
+        s.setEllipsize(TextUtils.TruncateAt.END);
+        left.addView(t);
+        left.addView(s, fill(2));
+        left.setClickable(true);
+        left.setOnClickListener(v -> {
+            haptic(v);
+            if (i == 0) toggleEnter(); else toggleList(i);
+        });
+        c.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout kr = row();
+        c.addView(kr, wrap(6));
+        cardBox[i] = c;
+        cardTitle[i] = t;
+        cardSt[i] = s;
+        keyRow[i] = kr;
+        shownKeys[i] = null;
+        return c;
+    }
+
+    /** Isi ulang tombol keyboard di kartu kalau berubah. */
+    private void refreshKeys(int i) {
+        SharedPreferences sp = Prefs.get(this);
+        String sig;
+        List<Integer> list = null;
+        if (i == 0) {
+            sig = String.valueOf(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY));
+        } else {
+            list = Prefs.keys(sp, LIST_KEYS[i]);
+            sig = list.toString();
+        }
+        if (sig.equals(shownKeys[i])) return;
+        shownKeys[i] = sig;
+        LinearLayout kr = keyRow[i];
+        kr.removeAllViews();
+        if (i == 0) {
+            int code = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
+            TextView b = keyBadge(Keys.name(code));
+            b.setOnClickListener(v -> {
+                haptic(v);
+                showPicker("Tombol untuk masuk bunker", false, k -> {
+                    Prefs.get(this).edit().putInt(Prefs.ENTER_KEY, k).apply();
+                    State.log("Tombol Enter Bunker: " + Keys.name(k));
+                });
+            });
+            kr.addView(b);
+            return;
+        }
+        final String listKey = LIST_KEYS[i];
+        for (int j = 0; j < list.size(); j++) {
+            final int idx = j;
+            TextView b = keyBadge(Keys.name(list.get(j)));
+            b.setOnClickListener(v -> {
+                haptic(v);
+                showPicker(NAMES[i] + ": ganti / hapus " + Keys.name(Prefs.keys(Prefs.get(this), listKey).get(idx)), true, k -> {
+                    List<Integer> cur = Prefs.keys(Prefs.get(this), listKey);
+                    if (idx >= cur.size()) return;
+                    if (k < 0) cur.remove(idx);
+                    else if (!cur.contains(k)) cur.set(idx, k);
+                    Prefs.setKeys(Prefs.get(this), listKey, cur);
+                    State.log(NAMES[i] + ": " + cur.size() + " tombol");
+                });
+            });
+            kr.addView(b, wrap(j == 0 ? 0 : 4));
+        }
+        if (list.size() < Prefs.maxKeys(listKey)) {
+            TextView add = chip("+", 14, BTN, Color.WHITE);
+            add.setPadding(dp(10), dp(4), dp(10), dp(4));
+            add.setOnClickListener(v -> {
+                haptic(v);
+                showPicker(NAMES[i] + ": tambah tombol", false, k -> {
+                    List<Integer> cur = Prefs.keys(Prefs.get(this), listKey);
+                    if (cur.contains(k) || cur.size() >= Prefs.maxKeys(listKey)) return;
+                    cur.add(k);
+                    Prefs.setKeys(Prefs.get(this), listKey, cur);
+                    State.log(NAMES[i] + ": tambah " + Keys.name(k));
+                });
+            });
+            kr.addView(add, wrap(list.isEmpty() ? 0 : 4));
+        }
+    }
+
+    private void adjustRow(LinearLayout parent, String label, String key, int def, int[] steps) {
+        LinearLayout r = row();
+        TextView l = text(11, TXT_SEC, false);
+        l.setText(label);
+        TextView minus = chip("\u2212", 14, BTN, Color.WHITE);
+        minus.setMinWidth(dp(40));
+        minus.setPadding(dp(8), dp(4), dp(8), dp(4));
+        TextView plus = chip("+", 14, BTN, Color.WHITE);
+        plus.setMinWidth(dp(40));
+        plus.setPadding(dp(8), dp(4), dp(8), dp(4));
+        TextView val = text(12, Color.WHITE, true);
+        val.setGravity(Gravity.CENTER);
+        val.setMinWidth(dp(66));
+        View.OnClickListener step = v -> {
+            haptic(v);
+            SharedPreferences sp = Prefs.get(this);
+            int cur = sp.getInt(key, def);
+            int next = Prefs.step(steps, cur, v == plus ? 1 : -1);
+            if (next == cur) return;
+            sp.edit().putInt(key, next).apply();
+            val.setText(next + " ms");
+            State.log(label + ": " + next + " ms");
+        };
+        minus.setOnClickListener(step);
+        plus.setOnClickListener(step);
+        val.setText(Prefs.get(this).getInt(key, def) + " ms");
+        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        r.addView(minus, wrap(4));
+        r.addView(val, wrap(0));
+        r.addView(plus, wrap(0));
+        parent.addView(r, fill(4));
+        adjusters.add(new Object[] { val, key, def });
+    }
+
+    private void buildPanel() {
+        Arrays.fill(shownLevel, -1);
+        shownInside = -1;
+        shownMode = -1;
+        adjusters.clear();
+        panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(10), dp(6), dp(10), dp(10));
+        panel.setBackground(rounded(BG_PANEL, 14));
+
+        LinearLayout head = row();
+        title = text(12, TXT_SEC, false);
+        title.setText("\u2630  PZAautomation LD");
+        title.setPadding(dp(2), dp(8), dp(6), dp(8));
+        TextView min = chip("\u2014", 13, BTN, Color.WHITE);
+        min.setOnClickListener(v -> { haptic(v); minimizePanel(); });
+        TextView close = chip("\u2715", 13, 0xFF5D2020, Color.WHITE);
+        close.setOnClickListener(v -> {
+            haptic(v);
+            toast("Semua dihentikan. Buka aplikasi dan tekan Mulai untuk memakai lagi.");
+            stopEverything();
+        });
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(min, wrap(0));
+        head.addView(close, wrap(6));
+        panel.addView(head);
+
+        rootLine = text(10, 0xFFFFB74D, false);
+        rootLine.setVisibility(View.GONE);
+        panel.addView(rootLine, fill(0));
+
+        for (int i = 0; i < 4; i++) panel.addView(card(i), fill(i == 0 ? 4 : 5));
+
+        timesHead = chip("", 11, 0xFF222222, TXT_SEC);
+        timesHead.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        timesHead.setOnClickListener(v -> {
+            haptic(v);
+            SharedPreferences sp = Prefs.get(this);
+            boolean open = !sp.getBoolean(Prefs.PANEL_TIMES, false);
+            sp.edit().putBoolean(Prefs.PANEL_TIMES, open).apply();
+            applyTimesOpen(open);
+            panel.post(() -> keepOnScreen(panel, panelLp));
+        });
+        panel.addView(timesHead, fill(8));
+        timesBox = new LinearLayout(this);
+        timesBox.setOrientation(LinearLayout.VERTICAL);
+        adjustRow(timesBox, "Enter: lama tekan", Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS, Prefs.ENTER_PRESS_STEPS);
+        adjustRow(timesBox, "Enter: jeda setelah tekan", Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN, Prefs.ENTER_COOLDOWN_STEPS);
+        adjustRow(timesBox, "Tap: tiap", Prefs.AT_EVERY, Prefs.D_AT_EVERY, Prefs.AT_EVERY_STEPS);
+        adjustRow(timesBox, "Tap: lama tekan", Prefs.AT_PRESS, Prefs.D_AT_PRESS, Prefs.AT_PRESS_STEPS);
+        modeChip = chip("", 11, BTN, Color.WHITE);
+        modeChip.setOnClickListener(v -> {
+            haptic(v);
+            SharedPreferences sp = Prefs.get(this);
+            boolean all = !sp.getBoolean(Prefs.AT_ALL, false);
+            sp.edit().putBoolean(Prefs.AT_ALL, all).apply();
+            State.log("Auto tap: " + (all ? "semua tombol bersamaan" : "satu per satu"));
+            updatePanel();
+        });
+        timesBox.addView(modeChip, fill(6));
+        panel.addView(timesBox, fill(0));
+        applyTimesOpen(Prefs.get(this).getBoolean(Prefs.PANEL_TIMES, false));
+
+        LinearLayout actions = row();
+        TextView pos = chip("Atur kotak", 12, 0xFFFFD54F, 0xFF3E2C00);
+        pos.setOnClickListener(v -> { haptic(v); startEdit(); });
+        insideChip = chip("", 11, BTN, Color.WHITE);
+        insideChip.setOnClickListener(v -> {
+            haptic(v);
+            SharedPreferences sp = Prefs.get(this);
+            boolean now = !sp.getBoolean(Prefs.KEEP_INSIDE, true);
+            sp.edit().putBoolean(Prefs.KEEP_INSIDE, now).apply();
+            State.log("Walk / Hold di dalam bunker: " + (now ? "terus" : "dilepas"));
+            updatePanel();
+        });
+        actions.addView(pos, weight(0));
+        actions.addView(insideChip, weight(6));
+        panel.addView(actions, fill(8));
+
+        LinearLayout samples = row();
+        TextView sEnter = chip("Simpan Enter", 11, BTN, Color.WHITE);
+        sEnter.setOnClickListener(v -> { haptic(v); saveSample(1); });
+        TextView sRevive = chip("Simpan Revive", 11, BTN, Color.WHITE);
+        sRevive.setOnClickListener(v -> { haptic(v); saveSample(2); });
+        samples.addView(sEnter, weight(0));
+        samples.addView(sRevive, weight(6));
+        panel.addView(samples, fill(6));
+
+        lastLog = text(10, 0xFF8E8E8E, false);
+        lastLog.setSingleLine(true);
+        lastLog.setEllipsize(TextUtils.TruncateAt.END);
+        panel.addView(lastLog, fill(6));
+    }
+
+    private void applyTimesOpen(boolean open) {
+        timesBox.setVisibility(open ? View.VISIBLE : View.GONE);
+        timesHead.setText((open ? "\u25BE" : "\u25B8") + "  Atur waktu (ms)");
+    }
+
+    private void savePanelPos() {
+        WindowManager.LayoutParams lp = minimized && lpMini != null ? lpMini : panelLp;
+        if (lp == null) return;
+        Prefs.get(this).edit().putInt(Prefs.PANEL_X, lp.x).putInt(Prefs.PANEL_Y, lp.y).apply();
+    }
+
+    private void removeAllOverlays() {
+        hidePicker();
+        hideBox();
+        hideToolbar();
+        removeWindow(mini);
+        mini = null;
+        minimized = false;
+        if (panel != null && !panelHiddenForEdit) removeWindow(panel);
+        panelHiddenForEdit = false;
+        panel = null;
+    }
+
+    private void updatePanel() {
+        if (panel == null) return;
+        int[] lv = new int[4];
+        for (int i = 0; i < 4; i++) lv[i] = level(i);
+        if (minimized) {
+            updateMini(lv);
+            return;
+        }
+        if (panelHiddenForEdit) return;
+
+        String rl = State.helperOk ? "" : "Root: " + (State.helperInfo.isEmpty() ? "belum aktif" : State.helperInfo);
+        rootLine.setVisibility(rl.isEmpty() ? View.GONE : View.VISIBLE);
+        setIf(rootLine, rl);
+
+        for (int i = 0; i < 4; i++) {
+            if (lv[i] != shownLevel[i]) {
+                shownLevel[i] = lv[i];
+                cardBox[i].setBackground(rounded(lv[i] == 1 ? CARD_ON : (lv[i] == 2 ? CARD_WAIT : CARD_OFF), 10));
+            }
+            setIf(cardTitle[i], NAMES[i] + "  " + (isOn(i) ? "ON" : "OFF"));
+            String st;
+            if (!isOn(i)) st = "ketuk untuk nyala";
+            else if (i == 0 && !State.capturing) st = "menunggu rekam layar";
+            else if (i == 0) st = State.enterStatus + " (" + State.enterPresses + "x)";
+            else if (i == 3) st = State.tapStatus + " (" + State.tapCount + "x)";
+            else st = status(i);
+            setIf(cardSt[i], st);
+            refreshKeys(i);
+        }
+
+        SharedPreferences sp = Prefs.get(this);
+        int inside = sp.getBoolean(Prefs.KEEP_INSIDE, true) ? 1 : 0;
+        if (inside != shownInside) {
+            shownInside = inside;
+            insideChip.setText(inside == 1 ? "Di bunker: TERUS" : "Di bunker: LEPAS");
+            insideChip.setBackground(rounded(inside == 1 ? BTN_GREEN : BTN, 8));
+        }
+        int mode = sp.getBoolean(Prefs.AT_ALL, false) ? 1 : 0;
+        if (mode != shownMode) {
+            shownMode = mode;
+            modeChip.setText(mode == 1 ? "Tap: semua tombol BERSAMAAN" : "Tap: tombol SATU PER SATU");
+        }
+        for (Object[] a : adjusters) setIf((TextView) a[0], sp.getInt((String) a[1], (Integer) a[2]) + " ms");
+        String l = State.logTail(1);
+        setIf(lastLog, l.isEmpty() ? "-" : l);
+    }
+
+    // ================================================================== bar kecil
+
+    private LinearLayout mini;
+    private WindowManager.LayoutParams lpMini;
+    private final TextView[] miniBtn = new TextView[4];
+    private final int[] miniShown = { -1, -1, -1, -1 };
+    private boolean minimized = false;
+
+    private void minimizePanel() {
+        if (panel == null || minimized) return;
+        if (box != null) endEdit();
+        hidePicker();
+        removeWindow(panel);
+        minimized = true;
+        Prefs.get(this).edit().putBoolean(Prefs.PANEL_MIN, true).apply();
+
+        mini = row();
+        mini.setPadding(dp(4), dp(4), dp(4), dp(4));
+        mini.setBackground(rounded(BG_PANEL, 18));
+        TextView grip = chip("\u2807", 15, 0x00000000, TXT_SEC);
+        grip.setPadding(dp(6), dp(6), dp(6), dp(6));
+        mini.addView(grip);
+        for (int i = 0; i < 4; i++) {
+            final int k = i;
+            TextView b = chip(SHORT[i], 12, CARD_OFF, Color.WHITE);
+            b.setPadding(dp(9), dp(6), dp(9), dp(6));
+            b.setOnClickListener(v -> {
+                haptic(v);
+                if (k == 0) toggleEnter(); else toggleList(k);
+            });
+            miniBtn[i] = b;
+            mini.addView(b, wrap(i == 0 ? 2 : 4));
+        }
+        TextView open = chip("\u2922", 14, BTN, Color.WHITE);
+        open.setPadding(dp(9), dp(5), dp(9), dp(5));
+        open.setOnClickListener(v -> { haptic(v); restorePanel(); });
+        mini.addView(open, wrap(4));
+        Arrays.fill(miniShown, -1);
+
+        lpMini = overlayParams(panelLp.x, panelLp.y, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        makeDraggable(grip, mini, lpMini, () -> { keepOnScreen(mini, lpMini); savePanelPos(); });
+        if (!addWindow(mini, lpMini)) {
+            mini = null;
+            minimized = false;
+            addWindow(panel, panelLp);
+            return;
+        }
+        mini.post(() -> keepOnScreen(mini, lpMini));
+        int[] lv = new int[4];
+        for (int i = 0; i < 4; i++) lv[i] = level(i);
+        updateMini(lv);
+    }
+
+    private void updateMini(int[] lv) {
+        if (mini == null) return;
+        for (int i = 0; i < 4; i++) {
+            if (lv[i] == miniShown[i]) continue;
+            miniShown[i] = lv[i];
+            miniBtn[i].setBackground(rounded(lv[i] == 1 ? BTN_GREEN : (lv[i] == 2 ? 0xFFB26A00 : CARD_OFF), 12));
+            miniBtn[i].setTextColor(lv[i] == 0 ? 0xFF9E9E9E : Color.WHITE);
+        }
+    }
+
+    private void restorePanel() {
+        if (!minimized) return;
+        if (mini != null && lpMini != null) {
+            panelLp.x = lpMini.x;
+            panelLp.y = lpMini.y;
+        }
+        removeWindow(mini);
+        mini = null;
+        minimized = false;
+        Prefs.get(this).edit().putBoolean(Prefs.PANEL_MIN, false).apply();
+        savePanelPos();
+        addWindow(panel, panelLp);
+        panel.post(() -> keepOnScreen(panel, panelLp));
+        Arrays.fill(shownLevel, -1);
+        Arrays.fill(shownKeys, null);
+        shownInside = -1;
+        shownMode = -1;
+        updatePanel();
+    }
+
+    // ================================================================== pemilih tombol
+
+    interface KeyPick { void picked(int code); }
+
+    private LinearLayout picker;
+
+    /** Keyboard kecil di layar: ketuk tombol yang dipakai. allowRemove = tampilkan "Hapus". */
+    private void showPicker(String heading, boolean allowRemove, KeyPick cb) {
+        hidePicker();
+        picker = new LinearLayout(this);
+        picker.setOrientation(LinearLayout.VERTICAL);
+        picker.setPadding(dp(12), dp(8), dp(12), dp(12));
+        picker.setBackground(rounded(0xF71B1B1B, 14));
+
+        LinearLayout head = row();
+        TextView h = text(13, Color.WHITE, true);
+        h.setText("\u2630  " + heading);
+        h.setPadding(0, dp(6), dp(10), dp(6));
+        head.addView(h, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (allowRemove) {
+            TextView rm = chip("Hapus", 12, 0xFF5D2020, Color.WHITE);
+            rm.setOnClickListener(v -> { haptic(v); hidePicker(); cb.picked(-1); updatePanel(); });
+            head.addView(rm, wrap(6));
+        }
+        TextView cancel = chip("Batal", 12, BTN, Color.WHITE);
+        cancel.setOnClickListener(v -> { haptic(v); hidePicker(); });
+        head.addView(cancel, wrap(6));
+        picker.addView(head);
+
+        for (int[] kRow : Keys.ROWS) {
+            LinearLayout r = row();
+            r.setGravity(Gravity.CENTER);
+            for (int code : kRow) {
+                String n = Keys.name(code);
+                TextView b = keyBadge(n);
+                b.setMinWidth(dp(n.length() > 2 ? 54 : 36));
+                b.setOnClickListener(v -> {
+                    haptic(v);
+                    hidePicker();
+                    cb.picked(code);
+                    updatePanel();
+                });
+                r.addView(b, wrap(4));
+            }
+            picker.addView(r, fill(5));
+        }
+        TextView note = text(10, TXT_SEC, false);
+        note.setText("Tombol dikirim langsung ke Android lewat root, bukan dari keyboard PC Anda.");
+        picker.addView(note, fill(8));
+
+        WindowManager.LayoutParams lp = overlayParams(0, 0, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.CENTER;
+        makeDraggable(h, picker, lp, null);
+        if (!addWindow(picker, lp)) picker = null;
+    }
+
+    private void hidePicker() {
+        removeWindow(picker);
+        picker = null;
+    }
+
+    // ================================================================== atur kotak
+
+    private FrameLayout box;
+    private WindowManager.LayoutParams boxLp;
+    private boolean panelHiddenForEdit = false;
+    private LinearLayout toolbar;
+
+    private void startEdit() {
+        if (box != null) return;
+        State.setEnter(false); // jangan menekan saat sedang mengatur
+        hidePicker();
+        if (panel != null && !minimized && !panelHiddenForEdit) {
+            removeWindow(panel);
+            panelHiddenForEdit = true;
+        }
+        Point real = realSize();
+        showBox(Prefs.get(this), real.x, real.y);
+        showToolbar();
+    }
+
+    private void endEdit() {
+        hideBox();
+        hideToolbar();
+        if (panelHiddenForEdit && panel != null) addWindow(panel, panelLp);
+        panelHiddenForEdit = false;
+        Arrays.fill(shownLevel, -1);
+        Arrays.fill(shownKeys, null);
+        shownInside = -1;
+        shownMode = -1;
+        toast("Kotak disimpan");
+        updatePanel();
+    }
+
+    private void showToolbar() {
+        if (toolbar != null) return;
+        toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.VERTICAL);
+        toolbar.setPadding(dp(10), dp(6), dp(10), dp(8));
+        toolbar.setBackground(rounded(BG_PANEL, 12));
+        LinearLayout r1 = row();
+        TextView tt = text(12, Color.WHITE, true);
+        tt.setText("\u2630  Atur kotak Enter Bunker");
+        tt.setPadding(0, dp(6), dp(10), dp(6));
+        TextView done = chip("Selesai", 12, BTN_GREEN, Color.WHITE);
+        done.setOnClickListener(v -> { haptic(v); endEdit(); });
+        r1.addView(tt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        r1.addView(done, wrap(10));
+        toolbar.addView(r1);
+        TextView legend = text(10, TXT_SEC, false);
+        legend.setText("Geser kotak kuning ke tempat tombol / tulisan Enter Bunker muncul.\n"
+                + "Tarik sudut kanan-bawah untuk ubah ukuran. Lalu simpan contohnya\n"
+                + "(Simpan Enter) saat Enter Bunker terlihat di dalam kotak.");
+        toolbar.addView(legend, fill(4));
+        WindowManager.LayoutParams lp = overlayParams(0, dp(8), ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        makeDraggable(tt, toolbar, lp, null);
+        if (!addWindow(toolbar, lp)) toolbar = null;
+    }
+
+    private void hideToolbar() {
+        removeWindow(toolbar);
+        toolbar = null;
+    }
+
+    private void showBox(SharedPreferences sp, int screenW, int screenH) {
+        box = new FrameLayout(this);
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(0x22FFEB3B);
+        d.setStroke(dp(3), BOX_COLOR);
+        box.setBackground(d);
+        TextView lbl = text(11, Color.BLACK, true);
+        lbl.setText(" Enter Bunker ");
+        lbl.setBackgroundColor(BOX_COLOR);
+        box.addView(lbl, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
+        TextView handle = text(14, Color.BLACK, true);
+        handle.setText("\u2198");
+        handle.setGravity(Gravity.CENTER);
+        handle.setBackgroundColor(BOX_COLOR);
+        int hs = dp(34);
+        box.addView(handle, new FrameLayout.LayoutParams(hs, hs, Gravity.BOTTOM | Gravity.END));
+
+        boolean same = sp.getInt(Prefs.BOX_SW, -1) == screenW && sp.getInt(Prefs.BOX_SH, -1) == screenH;
+        int w = same ? sp.getInt(Prefs.BOX_W, 0) : 0, h = same ? sp.getInt(Prefs.BOX_H, 0) : 0;
+        if (w < dp(60) || h < dp(30)) {
+            w = screenW / 4;
+            h = screenH / 8;
+            boxLp = overlayParams((screenW - w) / 2, screenH * 3 / 4 - h / 2, w, h);
+        } else {
+            boxLp = overlayParams(sp.getInt(Prefs.BOX_MX, 0), sp.getInt(Prefs.BOX_MY, 0), w, h);
+        }
+        final WindowManager.LayoutParams lp = boxLp;
+        final FrameLayout bx = box;
+        makeDraggable(bx, bx, lp, this::saveBox);
+        final int minW = dp(60), minH = dp(30);
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            float downX, downY;
+            int startW, startH;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startW = lp.width;
+                        startH = lp.height;
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        lp.width = Math.max(minW, startW + Math.round(e.getRawX() - downX));
+                        lp.height = Math.max(minH, startH + Math.round(e.getRawY() - downY));
+                        try { wm.updateViewLayout(bx, lp); } catch (Exception ignored) { }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        bx.post(MainService.this::saveBox);
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+        if (addWindow(bx, lp)) bx.post(this::saveBox);
+        else box = null;
+    }
+
+    private void hideBox() {
+        if (box != null) {
+            saveBox();
+            removeWindow(box);
+            box = null;
+        }
+    }
+
+    private void saveBox() {
+        if (box == null || box.getWidth() == 0) return;
+        int[] loc = new int[2];
+        box.getLocationOnScreen(loc);
+        Point real = realSize();
+        Prefs.get(this).edit()
+                .putInt(Prefs.BOX_X, loc[0])
+                .putInt(Prefs.BOX_Y, loc[1])
+                .putInt(Prefs.BOX_W, box.getWidth())
+                .putInt(Prefs.BOX_H, box.getHeight())
+                .putInt(Prefs.BOX_MX, boxLp.x)
+                .putInt(Prefs.BOX_MY, boxLp.y)
+                .putInt(Prefs.BOX_SW, real.x)
+                .putInt(Prefs.BOX_SH, real.y)
+                .apply();
+    }
+
+    /** Dipakai layar aplikasi untuk "Tes tombol". */
+    public void testKey(int code) {
+        keys.testKey(code);
+    }
+}
