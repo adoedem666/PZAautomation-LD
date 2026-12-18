@@ -52,7 +52,9 @@ public final class Root {
             os.write(cmd.getBytes());
             os.flush();
             boolean got = ready.await(20, TimeUnit.SECONDS) && State.helperOk;
-            if (!got) {
+            if (got) {
+                setMode(Prefs.get(c).getBoolean(Prefs.KEY_DIRECT, true));
+            } else {
                 State.helperInfo = "root ditolak / tidak tersedia";
                 State.log("Root tidak tersedia. Nyalakan root di pengaturan LDPlayer lalu izinkan.");
                 stopQuietly();
@@ -82,11 +84,17 @@ public final class Root {
                     State.helperOk = true;
                     everOk = true;
                     String[] parts = line.split(" ");
-                    State.helperInfo = "siap (keyboard: " + (parts.length > 2 ? parts[2] : "?") + ")";
-                    State.log("Root helper siap, keyboard " + (parts.length > 2 ? parts[2] : "?")
-                            + " (id " + (parts.length > 1 ? parts[1] : "?") + ")");
+                    String andr = parts.length > 2 ? parts[2] + " (id " + parts[1] + ")" : "?";
+                    String evdev = parts.length > 4 && !"-".equals(parts[3]) ? parts[4] + " (" + parts[3] + ")" : "tidak ada";
+                    directOk = parts.length > 4 && !"-".equals(parts[3]);
+                    State.helperInfo = "siap";
+                    State.log("Root helper siap. Langsung: " + evdev + ". Lewat Android: " + andr);
                     CountDownLatch l = ready;
                     if (l != null) l.countDown();
+                } else if (line.startsWith("MODE")) {
+                    boolean e = line.endsWith("E");
+                    State.helperInfo = "siap, " + (e ? "langsung ke keyboard" : "lewat Android");
+                    State.log("Cara kirim tombol: " + (e ? "langsung ke perangkat keyboard" : "lewat Android"));
                 } else if (line.startsWith("ERR")) {
                     State.log("Root helper: " + line);
                     CountDownLatch l = ready;
@@ -137,6 +145,14 @@ public final class Root {
             lastFail = State.now();
             return false;
         }
+    }
+
+    /** Perangkat keyboard untuk cara "langsung" ditemukan. */
+    public static volatile boolean directOk = false;
+
+    /** true = langsung ke perangkat keyboard, false = lewat Android. */
+    public static void setMode(boolean direct) {
+        if (ok()) send("M " + (direct ? "E" : "A"));
     }
 
     public static boolean down(int code) { return ok() && send("D " + code); }

@@ -8,8 +8,12 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 
 import java.io.BufferedReader;
+import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -20,30 +24,48 @@ import java.util.Map;
  *   D <kode>   tombol ditekan (tetap ditekan sampai U)
  *   U <kode>   tombol dilepas
  *   R          lepas semua tombol
+ *   M E|A      cara kirim: E = langsung ke perangkat keyboard (/dev/input), A = lewat Android
  *   P          cek hidup -> menjawab "PONG"
  * Kalau stdin tertutup (aplikasi berhenti), semua tombol dilepas lalu program selesai.
  */
 public final class RootHelper {
     private RootHelper() { }
 
+    // --- cara A: lewat Android (InputManager)
     private static Object im;
     private static Method inject;
     private static int deviceId = KeyCharacterMap.VIRTUAL_KEYBOARD;
+    // --- cara E: langsung ke perangkat keyboard (seperti keyboard sungguhan)
+    private static FileOutputStream ev;
+    private static String evPath = "", evName = "";
+    private static int evSize = 24;
+
+    private static volatile boolean useEv = true;
     /** Tombol yang sedang ditekan -> waktu mulai ditekan. */
     private static final Map<Integer, Long> held = new HashMap<>();
 
     public static void main(String[] args) {
+        String devName = "?";
         try {
             try { Looper.prepareMainLooper(); } catch (Throwable ignored) { }
             Class<?> imClass = Class.forName("android.hardware.input.InputManager");
             im = imClass.getMethod("getInstance").invoke(null);
             inject = imClass.getMethod("injectInputEvent", InputEvent.class, int.class);
-            String devName = pickKeyboard();
-            out("READY " + deviceId + " " + devName);
+            devName = pickKeyboard();
         } catch (Throwable e) {
-            out("ERR " + e);
+            out("ERR android: " + e);
+        }
+        try {
+            openEvdev();
+        } catch (Throwable e) {
+            out("ERR evdev: " + e);
+        }
+        if (ev == null && inject == null) {
+            out("ERR tidak ada cara untuk mengirim tombol");
             return;
         }
+        useEv = ev != null;
+        out("READY " + deviceId + " " + devName + " " + (ev != null ? evPath + " " + evName : "- -"));
         try {
             BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
             String line;
@@ -56,6 +78,13 @@ public final class RootHelper {
                         out("PONG");
                     } else if (c == 'R') {
                         releaseAll();
+                    } else if (c == 'M') {
+                        boolean want = line.endsWith("E");
+                        if (want != useEv) {
+                            releaseAll();
+                            useEv = want && ev != null;
+                        }
+                        out("MODE " + (useEv ? "E" : "A"));
                     } else if (c == 'D' || c == 'U') {
                         int code = Integer.parseInt(line.substring(1).trim());
                         if (c == 'D') down(code); else up(code);
@@ -75,7 +104,7 @@ public final class RootHelper {
         System.out.flush();
     }
 
-    /** Pakai keyboard (fisik / bawaan emulator) supaya game menganggapnya keyboard sungguhan. */
+    /** Cara A: pakai id keyboard (fisik / bawaan emulator) supaya game menganggapnya keyboard. */
     private static String pickKeyboard() {
         String fallback = "virtual";
         int fallbackId = KeyCharacterMap.VIRTUAL_KEYBOARD;
@@ -93,22 +122,93 @@ public final class RootHelper {
         return fallback;
     }
 
-    private static void send(int action, int code, long downTime) throws Exception {
+    /**
+     * Cara E: cari perangkat keyboard di /proc/bus/input/devices (handler "kbd", paling banyak tombol),
+     * lalu tulis kejadian tombol langsung ke /dev/input/eventN. Android membacanya persis seperti keyboard sungguhan.
+     */
+    private static void openEvdev() throws Exception {
+        String bestPath = null, bestName = null;
+        int bestBits = -1;
+        String name = "", handlers = "", keyBits = "";
+        try (BufferedReader r = new BufferedReader(new FileReader("/proc/bus/input/devices"))) {
+            String line;
+            while (true) {
+                line = r.readLine();
+                if (line == null || line.trim().isEmpty()) {
+                    if (!handlers.isEmpty()) {
+                        String evn = null;
+                        for (String h : handlers.split(" ")) if (h.startsWith("event")) evn = h;
+                        int bits = countBits(keyBits);
+                        String n = name.toLowerCase();
+                        boolean kbd = (" " + handlers + " ").contains(" kbd ");
+                        boolean bad = n.contains("touch") || n.contains("mouse") || n.contains("power") || n.contains("sleep");
+                        if (evn != null && kbd && !bad && bits > bestBits) {
+                            bestBits = bits;
+                            bestPath = "/dev/input/" + evn;
+                            bestName = name;
+                        }
+                    }
+                    name = "";
+                    handlers = "";
+                    keyBits = "";
+                    if (line == null) break;
+                    continue;
+                }
+                if (line.startsWith("N: Name=")) name = line.substring(8).replace("\"", "").trim();
+                else if (line.startsWith("H: Handlers=")) handlers = line.substring(12).trim();
+                else if (line.startsWith("B: KEY=")) keyBits = line.substring(7).trim();
+            }
+        }
+        if (bestPath == null || bestBits < 30) throw new Exception("perangkat keyboard tidak ditemukan");
+        ev = new FileOutputStream(bestPath);
+        evPath = bestPath;
+        evName = bestName.replace(' ', '_');
+        evSize = android.os.Process.is64Bit() ? 24 : 16;
+    }
+
+    private static int countBits(String hexWords) {
+        int n = 0;
+        for (String w : hexWords.split(" ")) {
+            try {
+                n += Long.bitCount(Long.parseUnsignedLong(w, 16));
+            } catch (Exception ignored) { }
+        }
+        return n;
+    }
+
+    private static void writeEv(int type, int code, int value) throws Exception {
+        ByteBuffer b = ByteBuffer.allocate(evSize).order(ByteOrder.nativeOrder());
+        b.position(evSize - 8); // waktu dibiarkan 0, diisi oleh sistem
+        b.putShort((short) type).putShort((short) code).putInt(value);
+        ev.write(b.array());
+    }
+
+    private static void sendEv(int code, boolean down) throws Exception {
+        int lx = Keys.linux(code);
+        if (lx <= 0) throw new Exception("tombol " + code + " tidak punya kode keyboard");
+        writeEv(1, lx, down ? 1 : 0); // EV_KEY
+        writeEv(0, 0, 0);             // EV_SYN / SYN_REPORT
+        ev.flush();
+    }
+
+    private static void sendAndroid(int action, int code, long downTime) throws Exception {
         long now = SystemClock.uptimeMillis();
-        KeyEvent e = new KeyEvent(downTime, now, action, code, 0, 0, deviceId, 0, 0, InputDevice.SOURCE_KEYBOARD);
+        KeyEvent e = new KeyEvent(downTime, now, action, code, 0, 0, deviceId, Keys.linux(code), 0,
+                InputDevice.SOURCE_KEYBOARD);
         inject.invoke(im, e, 0); // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
     }
 
     private static void down(int code) throws Exception {
         if (held.containsKey(code)) return;
         long t = SystemClock.uptimeMillis();
-        send(KeyEvent.ACTION_DOWN, code, t);
+        if (useEv) sendEv(code, true); else sendAndroid(KeyEvent.ACTION_DOWN, code, t);
         held.put(code, t);
     }
 
     private static void up(int code) throws Exception {
         Long t = held.remove(code);
-        send(KeyEvent.ACTION_UP, code, t != null ? t : SystemClock.uptimeMillis());
+        if (useEv) sendEv(code, false);
+        else sendAndroid(KeyEvent.ACTION_UP, code, t != null ? t : SystemClock.uptimeMillis());
     }
 
     private static void releaseAll() {

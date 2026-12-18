@@ -157,6 +157,9 @@ public final class Prefs {
     /** Auto tap: semua tombol bersamaan (true) atau satu per satu bergantian (false). */
     public static final String AT_ALL = "at_all";
 
+    /** Cara kirim tombol: true = langsung ke perangkat keyboard (/dev/input, seperti keyboard sungguhan), false = lewat Android. */
+    public static final String KEY_DIRECT = "key_direct";
+
     /** Walk / Hold tetap ditekan saat di dalam bunker (tombol merah Exit Bunker terlihat). */
     public static final String KEEP_INSIDE = "keep_inside";
 

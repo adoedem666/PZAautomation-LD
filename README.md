@@ -1,6 +1,6 @@
 # PZAautomation LD (LDPlayer 9 + root)
 
-Keyboard version of PZAautomation for **LDPlayer 9 with root**. Key presses are sent straight into Android inside the emulator by a small root helper: your PC keyboard and mouse are never used, and LDPlayer does not need to be the active window. Because everything is keyboard, Roblox stays in its PC layout and never flips between touch and PC.
+Keyboard version of PZAautomation for **LDPlayer 9 with root**. Key presses are written by a small root helper straight into LDPlayer's keyboard device (`/dev/input/eventN`), exactly like a real key press (an "through Android" fallback can be switched on in the app): your PC keyboard and mouse are never used, and LDPlayer does not need to be the active window. Because everything is keyboard, Roblox stays in its PC layout and never flips between touch and PC.
 
 The touch version for normal phones is the separate PZAautomation app.
 

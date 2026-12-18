@@ -124,6 +124,8 @@ public class MainActivity extends Activity {
         keysText.setPadding(0, dp(8), 0, 0);
         text(st, "Tombol diatur di panel: ketuk tombol di kartu untuk ganti / hapus, [+] untuk menambah.",
                 11, MUTED, false).setPadding(0, dp(4), 0, 0);
+        toggle(st, "Kirim tombol langsung ke keyboard (disarankan)", "Seperti menekan keyboard sungguhan. Matikan hanya "
+                + "kalau game tetap tidak bereaksi, untuk mencoba cara lewat Android.", Prefs.KEY_DIRECT, true);
         root.addView(chip("Tes tombol Enter Bunker (tekan sekali)", BTN, v -> {
             MainService s = MainService.instance;
             int code = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
@@ -445,6 +447,7 @@ public class MainActivity extends Activity {
         sw.setOnCheckedChangeListener((b, on) -> {
             sp.edit().putBoolean(key, on).apply();
             State.log(name + ": " + (on ? "ya" : "tidak"));
+            if (Prefs.KEY_DIRECT.equals(key)) new Thread(() -> Root.setMode(on)).start();
         });
         r.addView(sw, wrapLp(8));
     }
