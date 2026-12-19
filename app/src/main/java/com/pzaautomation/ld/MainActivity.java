@@ -24,6 +24,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /** Layar aplikasi: persiapan (checklist), mulai / stop, pengaturan, cek kotak, catatan. */
@@ -42,6 +43,10 @@ public class MainActivity extends Activity {
     private Bitmap shownBitmap;
     private int shownLogVersion = -1;
     private volatile boolean rootBusy = false;
+    /** Nilai − / + dan sakelar di layar ini; diselaraskan lagi di refresh() karena panel bisa mengubahnya juga. */
+    private final List<Object[]> steppers = new ArrayList<>(), toggles = new ArrayList<>();
+    /** Hanya berguna kalau "Cocokkan dengan contoh" menyala: disembunyikan kalau mati. */
+    private View minMatchRow, refBtnsRow;
 
     private final Runnable refresher = new Runnable() {
         @Override public void run() {
@@ -148,11 +153,12 @@ public class MainActivity extends Activity {
         stepper(ent, "Jeda setelah tekan", "Tidak menekan lagi selama ini, supaya tidak langsung keluar lagi.",
                 Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN, Prefs.ENTER_COOLDOWN_STEPS, " ms");
         stepper(ent, "Jarak periksa kotak", "0 = setiap gambar baru dari layar (tercepat, tetap ringan). Naikkan hanya kalau LDPlayer terasa berat.", Prefs.CHECK_MS, Prefs.D_CHECK_MS, Prefs.CHECK_STEPS, " ms");
-        stepper(ent, "Kemiripan minimal", "Kalau mencocokkan contoh: seberapa mirip supaya ditekan.", Prefs.MIN_MATCH, Prefs.D_MIN_MATCH, Prefs.MATCH_STEPS, " %");
+        minMatchRow = stepper(ent, "Kemiripan minimal", "Kalau mencocokkan contoh: seberapa mirip supaya ditekan.", Prefs.MIN_MATCH, Prefs.D_MIN_MATCH, Prefs.MATCH_STEPS, " %");
         stepper(ent, "Batas hijau", "Bagian kotak yang harus hijau terang supaya dianggap Enter Bunker.", Prefs.GREEN_PCT, Prefs.D_GREEN_PCT, Prefs.GREEN_STEPS, " %");
         toggle(ent, "Gambar terbalik", "Nyalakan hanya kalau pratinjau di bawah tampak terbalik.", Prefs.FLIP, false);
         LinearLayout refBtns = row(ent);
         refBtns.setPadding(0, dp(10), 0, 0);
+        refBtnsRow = refBtns;
         refBtns.addView(chip("Hapus contoh Enter", BTN, v -> {
             sp.edit().remove(Prefs.REF_ENTER).apply();
             State.setEnter(false);
@@ -263,6 +269,9 @@ public class MainActivity extends Activity {
         Object[] rE = Prefs.ref(sp, Prefs.REF_ENTER), rR = Prefs.ref(sp, Prefs.REF_REVIVE);
         boolean useSamples = sp.getBoolean(Prefs.USE_SAMPLES, false);
         stSample.setVisibility(useSamples ? View.VISIBLE : View.GONE);
+        minMatchRow.setVisibility(useSamples ? View.VISIBLE : View.GONE);
+        refBtnsRow.setVisibility(useSamples ? View.VISIBLE : View.GONE);
+        syncControls();
         step(stSample, rE != null, "Contoh Enter tersimpan (" + ((char) (rE != null ? rE[0] : 'g') == 'g' ? "mode hijau" : "mode gambar") + ")"
                         + (rR != null ? ", contoh Revive juga" : ", contoh Revive belum (disarankan)"),
                 "Contoh Enter: belum (panel > Simpan Enter saat Enter Bunker terlihat)");
@@ -408,7 +417,21 @@ public class MainActivity extends Activity {
         return lp;
     }
 
-    private void stepper(ViewGroup parent, String name, String hint, String key, int def, int[] steps, String unit) {
+    /** Samakan angka dan sakelar dengan pengaturan sekarang (bisa sudah diubah dari panel di atas game). */
+    private void syncControls() {
+        for (Object[] s : steppers) {
+            TextView val = (TextView) s[0];
+            String want = sp.getInt((String) s[1], (Integer) s[2]) + (String) s[3];
+            if (!want.contentEquals(val.getText())) val.setText(want);
+        }
+        for (Object[] t : toggles) {
+            Switch sw = (Switch) t[0];
+            boolean want = sp.getBoolean((String) t[1], (Boolean) t[2]);
+            if (sw.isChecked() != want) sw.setChecked(want); // listener melihat nilainya sama, jadi tidak mencatat apa-apa
+        }
+    }
+
+    private View stepper(ViewGroup parent, String name, String hint, String key, int def, int[] steps, String unit) {
         LinearLayout r = row(parent);
         r.setPadding(0, dp(12), 0, 0);
         LinearLayout col = new LinearLayout(this);
@@ -438,6 +461,8 @@ public class MainActivity extends Activity {
         r.addView(minus, wrapLp(6));
         r.addView(val, wrapLp(0));
         r.addView(plus, wrapLp(0));
+        steppers.add(new Object[] { val, key, def, unit });
+        return r;
     }
 
     private void toggle(ViewGroup parent, String name, String hint, String key, boolean def) {
@@ -451,10 +476,12 @@ public class MainActivity extends Activity {
         Switch sw = new Switch(this);
         sw.setChecked(sp.getBoolean(key, def));
         sw.setOnCheckedChangeListener((b, on) -> {
+            if (sp.getBoolean(key, def) == on) return; // hanya diselaraskan dengan pengaturan, bukan diubah pengguna
             sp.edit().putBoolean(key, on).apply();
             State.log(name + ": " + (on ? "ya" : "tidak"));
             if (Prefs.KEY_DIRECT.equals(key)) new Thread(() -> Root.setMode(on)).start();
         });
         r.addView(sw, wrapLp(8));
+        toggles.add(new Object[] { sw, key, def });
     }
 }

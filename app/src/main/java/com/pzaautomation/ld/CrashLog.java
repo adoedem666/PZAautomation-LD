@@ -31,7 +31,16 @@ public final class CrashLog {
         });
     }
 
+    /** Waktu terakhir error dari tiap tempat dicatat. */
+    private static final java.util.Map<String, Long> lastNote = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long NOTE_EVERY_MS = 10_000;
+
     public static void note(Context c, String where, Throwable e) {
+        // error yang sama berulang (misalnya tiap 300 ms) tidak menulis ulang file pengaturan terus-menerus
+        long now = android.os.SystemClock.uptimeMillis();
+        Long prev = lastNote.get(where);
+        if (prev != null && now - prev < NOTE_EVERY_MS) return;
+        lastNote.put(where, now);
         try {
             Prefs.get(c).edit().putString(LAST_ERROR, where + ": " + trace(e)).apply();
         } catch (Throwable ignored) { }

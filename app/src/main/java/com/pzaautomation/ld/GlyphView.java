@@ -33,6 +33,12 @@ public class GlyphView extends View {
         setClickable(true);
     }
 
+    /** Ganti warna latar (misalnya ✕ jadi merah terang saat menunggu ketukan kedua). */
+    public void setBgColor(int color) {
+        bg.setColor(color);
+        invalidate();
+    }
+
     @Override
     protected void onMeasure(int w, int h) {
         setMeasuredDimension(sizePx, sizePx);

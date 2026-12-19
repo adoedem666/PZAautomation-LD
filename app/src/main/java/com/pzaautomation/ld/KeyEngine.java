@@ -59,6 +59,7 @@ public final class KeyEngine {
     // ------------------------------------------------------------------ Walk + Auto hold
 
     private void holdLoop() {
+        raisePriority();
         while (running) {
             try {
                 Root.ensure(ctx);
@@ -102,8 +103,8 @@ public final class KeyEngine {
                     }
                     busy = !held.isEmpty();
                 }
-                // cepat bereaksi saat dipakai, santai saat semua mati
-                Thread.sleep(busy || State.walkOn || State.holdOn ? 50 : 150);
+                // cepat bereaksi saat dipakai; saat semua mati tidur lebih lama, nyala / mati membangunkan langsung
+                State.pause(busy || State.walkOn || State.holdOn ? 50 : 500);
             } catch (InterruptedException e) {
                 break;
             } catch (Throwable e) {
@@ -111,6 +112,13 @@ public final class KeyEngine {
                 try { Thread.sleep(300); } catch (InterruptedException ie) { break; }
             }
         }
+    }
+
+    /** Prioritas sedikit lebih tinggi supaya waktu tekan tetap tepat saat Roblox membuat LDPlayer sibuk. */
+    static void raisePriority() {
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+        } catch (Throwable ignored) { }
     }
 
     private boolean isHeld(int k) {
@@ -122,12 +130,13 @@ public final class KeyEngine {
     // ------------------------------------------------------------------ Auto tap
 
     private void tapLoop() {
+        raisePriority();
         int next = 0;
         while (running) {
             try {
                 if (!State.tapOn) {
                     next = 0;
-                    Thread.sleep(100);
+                    State.pause(500); // dibangunkan langsung saat Auto tap dinyalakan
                     continue;
                 }
                 long start = State.now();

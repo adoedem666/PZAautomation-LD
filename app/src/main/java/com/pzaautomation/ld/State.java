@@ -31,12 +31,31 @@ public final class State {
     /** Layar aplikasi terbuka: baru buat gambar pratinjau kotak kalau ada yang melihat. */
     public static volatile boolean previewWanted = false;
 
+    // ------------------------------------------------------------------ bangunkan thread
+    private static final Object WAKE = new Object();
+
+    /** Bangunkan thread yang sedang menunggu di pause(): fitur dinyalakan / dimatikan, contoh diminta, dsb. */
+    public static void wake() {
+        synchronized (WAKE) {
+            WAKE.notifyAll();
+        }
+    }
+
+    /** Tunggu paling lama ms, atau sampai wake() dipanggil (supaya nyala / mati langsung terasa). */
+    public static void pause(long ms) throws InterruptedException {
+        if (ms <= 0) return;
+        synchronized (WAKE) {
+            WAKE.wait(ms);
+        }
+    }
+
     public static void setEnter(boolean on) {
         if (enterOn == on) return;
         enterOn = on;
         enterStatus = "";
         if (on) enterPresses = 0;
         log("Auto Enter Bunker " + (on ? "nyala" : "mati"));
+        wake();
     }
 
     public static void setWalk(boolean on) {
@@ -44,6 +63,7 @@ public final class State {
         walkOn = on;
         walkStatus = "";
         log("Walk " + (on ? "nyala" : "mati"));
+        wake();
     }
 
     public static void setHold(boolean on) {
@@ -51,6 +71,7 @@ public final class State {
         holdOn = on;
         holdStatus = "";
         log("Auto hold " + (on ? "nyala" : "mati"));
+        wake();
     }
 
     public static void setTap(boolean on) {
@@ -59,6 +80,7 @@ public final class State {
         tapStatus = "";
         if (on) tapCount = 0;
         log("Auto tap " + (on ? "nyala" : "mati"));
+        wake();
     }
 
     public static void stopAll() {

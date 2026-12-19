@@ -80,7 +80,7 @@ public class MainService extends Service {
         Prefs.get(this).registerOnSharedPreferenceChangeListener(prefListener);
         instance = this;
         alive = true;
-        frameThread = new android.os.HandlerThread("frames");
+        frameThread = new android.os.HandlerThread("frames", android.os.Process.THREAD_PRIORITY_DISPLAY);
         frameThread.start();
         frameHandler = new Handler(frameThread.getLooper());
         keys = new KeyEngine(this);
@@ -166,6 +166,10 @@ public class MainService extends Service {
         main.post(() -> Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show());
     }
 
+    private void toastShort(String msg) {
+        main.post(() -> Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show());
+    }
+
     // ================================================================== rekam layar
 
     private MediaProjection projection;
@@ -202,6 +206,7 @@ public class MainService extends Service {
             }
             State.capturing = true;
             State.log("Rekam layar aktif");
+            State.wake();
         } catch (Exception e) {
             State.log("Gagal merekam layar: " + e.getMessage());
             stopCapture();
@@ -575,6 +580,7 @@ public class MainService extends Service {
     // ================================================================== mesin Auto Enter Bunker
 
     private void engineLoop() {
+        KeyEngine.raisePriority();
         boolean visible = false, appearancePressed = false, otherLogged = false;
         int freshSincePress = 0;
         long lastPressAt = 0, lastPreview = 0;
@@ -599,7 +605,7 @@ public class MainService extends Service {
                     State.isEnter = false;
                     visible = false;
                     appearancePressed = false;
-                    Thread.sleep(150);
+                    State.pause(500); // nyala Auto Enter / minta contoh / rekam layar mulai membangunkan langsung
                     continue;
                 }
                 setPaused(false);
@@ -744,6 +750,7 @@ public class MainService extends Service {
             return;
         }
         sampleReq = which;
+        State.wake();
         if (!State.capturing) {
             startActivity(new Intent(this, LaunchActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
@@ -755,6 +762,11 @@ public class MainService extends Service {
     private static final int CARD_OFF = 0xFF262626, CARD_ON = 0xFF1E5E2A, CARD_WAIT = 0xFF7A4508;
     private static final int TXT_SEC = 0xFFB0B0B0, KEY_BG = 0xFFECEFF1, KEY_FG = 0xFF202124;
     private static final int BOX_COLOR = 0xFFFFEB3B;
+    private static final int CLOSE_IDLE = 0xFF5D2020, CLOSE_ARMED = 0xFFD32F2F, IN_USE = 0xFF2E7D32;
+    private static final long CLOSE_CONFIRM_MS = 3000;
+    /** Tinggi minimal tombol yang sering diketuk (dp): tombol keyboard di kartu, [+], dan bar kecil. */
+    private static final int KEY_TARGET = 32, MINI_H = 34;
+    private long closeArmedAt = 0;
     /** 0 = Enter, 1 = Walk, 2 = Auto hold, 3 = Auto tap. */
     static final String[] NAMES = { "Enter Bunker", "Walk", "Auto hold", "Auto tap" };
     private static final String[] SHORT = { "Enter", "Walk", "Hold", "Tap" };
@@ -1008,7 +1020,7 @@ public class MainService extends Service {
         left.setOrientation(LinearLayout.VERTICAL);
         TextView t = text(12, Color.WHITE, true);
         t.setSingleLine(true);
-        TextView s = text(9, 0xFFE0E0E0, false);
+        TextView s = text(10, 0xFFE0E0E0, false);
         s.setSingleLine(true);
         s.setEllipsize(TextUtils.TruncateAt.END);
         left.addView(t);
@@ -1047,9 +1059,10 @@ public class MainService extends Service {
         if (i == 0) {
             int code = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
             TextView b = keyBadge(Keys.name(code));
+            b.setMinHeight(dp(KEY_TARGET));
             b.setOnClickListener(v -> {
                 haptic(v);
-                showPicker("Tombol untuk masuk bunker", false, k -> {
+                showPicker("Tombol untuk masuk bunker", false, java.util.Collections.singletonList(code), k -> {
                     Prefs.get(this).edit().putInt(Prefs.ENTER_KEY, k).apply();
                     State.log("Tombol Enter Bunker: " + Keys.name(k));
                 });
@@ -1061,13 +1074,20 @@ public class MainService extends Service {
         for (int j = 0; j < list.size(); j++) {
             final int idx = j;
             TextView b = keyBadge(Keys.name(list.get(j)));
+            b.setMinHeight(dp(KEY_TARGET));
             b.setOnClickListener(v -> {
                 haptic(v);
-                showPicker(NAMES[i] + ": ganti / hapus " + Keys.name(Prefs.keys(Prefs.get(this), listKey).get(idx)), true, k -> {
+                List<Integer> now = Prefs.keys(Prefs.get(this), listKey);
+                if (idx >= now.size()) return;
+                showPicker(NAMES[i] + ": ganti / hapus " + Keys.name(now.get(idx)), true, now, k -> {
                     List<Integer> cur = Prefs.keys(Prefs.get(this), listKey);
                     if (idx >= cur.size()) return;
                     if (k < 0) cur.remove(idx);
-                    else if (!cur.contains(k)) cur.set(idx, k);
+                    else if (cur.get(idx) == k) return; // tombol yang sama: tidak ada yang berubah
+                    else if (cur.contains(k)) {
+                        toastShort(Keys.name(k) + " sudah ada di " + NAMES[i] + ".");
+                        return;
+                    } else cur.set(idx, k);
                     Prefs.setKeys(Prefs.get(this), listKey, cur);
                     State.log(NAMES[i] + ": " + cur.size() + " tombol");
                 });
@@ -1075,13 +1095,19 @@ public class MainService extends Service {
             kr.addView(b, wrap(j == 0 ? 0 : 4));
         }
         if (list.size() < Prefs.maxKeys(listKey)) {
-            TextView add = chip("+", 13, BTN, Color.WHITE);
-            add.setPadding(dp(9), dp(3), dp(9), dp(3));
+            TextView add = chip("+", 14, BTN, Color.WHITE);
+            add.setPadding(dp(11), dp(3), dp(11), dp(3));
+            add.setMinHeight(dp(KEY_TARGET));
+            add.setMinWidth(dp(KEY_TARGET));
             add.setOnClickListener(v -> {
                 haptic(v);
-                showPicker(NAMES[i] + ": tambah tombol", false, k -> {
+                showPicker(NAMES[i] + ": tambah tombol", false, Prefs.keys(Prefs.get(this), listKey), k -> {
                     List<Integer> cur = Prefs.keys(Prefs.get(this), listKey);
-                    if (cur.contains(k) || cur.size() >= Prefs.maxKeys(listKey)) return;
+                    if (cur.contains(k)) {
+                        toastShort(Keys.name(k) + " sudah ada di " + NAMES[i] + ".");
+                        return;
+                    }
+                    if (cur.size() >= Prefs.maxKeys(listKey)) return;
                     cur.add(k);
                     Prefs.setKeys(Prefs.get(this), listKey, cur);
                     State.log(NAMES[i] + ": tambah " + Keys.name(k));
@@ -1139,17 +1165,29 @@ public class MainService extends Service {
         title = text(12, TXT_SEC, false);
         title.setText("\u2630  PZAautomation LD");
         title.setPadding(dp(2), dp(6), dp(6), dp(6));
-        GlyphView min = new GlyphView(this, GlyphView.MIN, Color.WHITE, BTN, 30);
+        GlyphView min = new GlyphView(this, GlyphView.MIN, Color.WHITE, BTN, 34);
         min.setOnClickListener(v -> { haptic(v); minimizePanel(); });
-        GlyphView close = new GlyphView(this, GlyphView.CLOSE, Color.WHITE, 0xFF5D2020, 30);
+        GlyphView close = new GlyphView(this, GlyphView.CLOSE, Color.WHITE, CLOSE_IDLE, 34);
+        // ✕ butuh dua ketukan (dalam 3 detik): satu ketukan meleset dari — tidak lagi menghentikan semuanya
         close.setOnClickListener(v -> {
             haptic(v);
+            long now = State.now();
+            if (now - closeArmedAt > CLOSE_CONFIRM_MS) {
+                closeArmedAt = now;
+                close.setBgColor(CLOSE_ARMED);
+                toastShort("Ketuk \u2715 sekali lagi untuk menghentikan semua.");
+                close.postDelayed(() -> {
+                    if (State.now() - closeArmedAt >= CLOSE_CONFIRM_MS) close.setBgColor(CLOSE_IDLE);
+                }, CLOSE_CONFIRM_MS);
+                return;
+            }
+            closeArmedAt = 0;
             toast("Semua dihentikan. Buka aplikasi dan tekan Mulai untuk memakai lagi.");
             stopEverything();
         });
         head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(min, wrap(0));
-        head.addView(close, wrap(6));
+        head.addView(close, wrap(14));
         panel.addView(head);
 
         // isi di bawah judul bisa digulir kalau lebih tinggi dari layar (resolusi LDPlayer kecil)
@@ -1324,14 +1362,14 @@ public class MainService extends Service {
         mini = row();
         mini.setPadding(dp(4), dp(4), dp(4), dp(4));
         mini.setBackground(rounded(BG_PANEL, 18));
-        GlyphView grip = new GlyphView(this, GlyphView.GRIP, TXT_SEC, 0x00000000, 30);
+        GlyphView grip = new GlyphView(this, GlyphView.GRIP, TXT_SEC, 0x00000000, MINI_H);
         mini.addView(grip);
         for (int i = 0; i < 4; i++) {
             final int k = i;
             TextView b = chip(SHORT[i], 12, CARD_OFF, Color.WHITE);
             b.setPadding(dp(9), 0, dp(9), 0);
-            b.setMinHeight(dp(30));
-            b.setHeight(dp(30));
+            b.setMinHeight(dp(MINI_H));
+            b.setHeight(dp(MINI_H));
             b.setOnClickListener(v -> {
                 haptic(v);
                 if (k == 0) toggleEnter(); else toggleList(k);
@@ -1339,7 +1377,7 @@ public class MainService extends Service {
             miniBtn[i] = b;
             mini.addView(b, wrap(i == 0 ? 2 : 4));
         }
-        GlyphView open = new GlyphView(this, GlyphView.EXPAND, Color.WHITE, BTN, 30);
+        GlyphView open = new GlyphView(this, GlyphView.EXPAND, Color.WHITE, BTN, MINI_H);
         open.setOnClickListener(v -> { haptic(v); restorePanel(); });
         mini.addView(open, wrap(4));
         Arrays.fill(miniShown, -1);
@@ -1394,8 +1432,11 @@ public class MainService extends Service {
 
     private LinearLayout picker;
 
-    /** Keyboard kecil di layar: ketuk tombol yang dipakai. allowRemove = tampilkan "Hapus". */
-    private void showPicker(String heading, boolean allowRemove, KeyPick cb) {
+    /**
+     * Keyboard kecil di layar: ketuk tombol yang dipakai. allowRemove = tampilkan "Hapus".
+     * inUse = tombol yang sudah dipakai fitur ini (ditandai hijau).
+     */
+    private void showPicker(String heading, boolean allowRemove, java.util.Collection<Integer> inUse, KeyPick cb) {
         hidePicker();
         picker = new LinearLayout(this);
         picker.setOrientation(LinearLayout.VERTICAL);
@@ -1424,6 +1465,12 @@ public class MainService extends Service {
                 String n = Keys.name(code);
                 TextView b = keyBadge(n);
                 b.setMinWidth(dp(n.length() > 2 ? 54 : 36));
+                if (inUse.contains(code)) {
+                    GradientDrawable d = rounded(IN_USE, 6);
+                    d.setStroke(dp(1), 0xFF81C784);
+                    b.setBackground(d);
+                    b.setTextColor(Color.WHITE);
+                }
                 b.setOnClickListener(v -> {
                     haptic(v);
                     hidePicker();
@@ -1435,7 +1482,7 @@ public class MainService extends Service {
             picker.addView(r, fill(5));
         }
         TextView note = text(10, TXT_SEC, false);
-        note.setText("Tombol dikirim langsung ke Android lewat root, bukan dari keyboard PC Anda.");
+        note.setText("Hijau = sudah dipakai. Tombol dikirim langsung ke Android lewat root, bukan dari keyboard PC Anda.");
         picker.addView(note, fill(8));
 
         WindowManager.LayoutParams lp = overlayParams(0, 0, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1455,9 +1502,12 @@ public class MainService extends Service {
     private WindowManager.LayoutParams boxLp;
     private boolean panelHiddenForEdit = false;
     private LinearLayout toolbar;
+    /** Auto Enter Bunker menyala sebelum "Atur kotak": dinyalakan lagi setelah Selesai. */
+    private boolean enterWasOn = false;
 
     private void startEdit() {
         if (box != null) return;
+        enterWasOn = State.enterOn;
         State.setEnter(false); // jangan menekan saat sedang mengatur
         hidePicker();
         if (panel != null && !minimized && !panelHiddenForEdit) {
@@ -1478,7 +1528,14 @@ public class MainService extends Service {
         Arrays.fill(shownKeys, null);
         shownInside = -1;
         shownMode = -1;
-        toast("Kotak disimpan");
+        boolean restore = enterWasOn;
+        enterWasOn = false;
+        if (restore && !State.enterOn) {
+            toggleEnter(); // memeriksa kotak / contoh / rekam layar dan memberi tahu kalau ada yang kurang
+            toast(State.enterOn ? "Kotak disimpan. Auto Enter Bunker menyala lagi." : "Kotak disimpan");
+        } else {
+            toast("Kotak disimpan");
+        }
         updatePanel();
     }
 
@@ -1498,9 +1555,13 @@ public class MainService extends Service {
         r1.addView(done, wrap(10));
         toolbar.addView(r1);
         TextView legend = text(10, TXT_SEC, false);
-        legend.setText("Geser kotak kuning ke tempat tombol / tulisan Enter Bunker muncul.\n"
-                + "Tarik sudut kanan-bawah untuk ubah ukuran. Lalu simpan contohnya\n"
-                + "(Simpan Enter) saat Enter Bunker terlihat di dalam kotak.");
+        String help = "Geser kotak kuning ke tempat tombol / tulisan Enter Bunker muncul.\n"
+                + "Tarik sudut kanan-bawah untuk ubah ukuran, lalu ketuk Selesai.";
+        // "Simpan Enter" hanya ada di panel kalau mencocokkan contoh menyala
+        if (Prefs.get(this).getBoolean(Prefs.USE_SAMPLES, false)) {
+            help += "\nSetelah itu simpan contohnya (Simpan Enter) saat Enter Bunker terlihat di dalam kotak.";
+        }
+        legend.setText(help);
         toolbar.addView(legend, fill(4));
         WindowManager.LayoutParams lp = overlayParams(0, dp(8), ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
