@@ -16,8 +16,7 @@ public final class Root {
     private Root() { }
 
     private static Process proc;
-    private static OutputStream os;
-    private static volatile CountDownLatch ready;
+    private static volatile OutputStream os;
     private static volatile long lastFail = 0;
     /** Helper pernah berhasil jalan: hanya kalau begitu dicoba hidupkan lagi otomatis (tidak memunculkan izin root berulang). */
     private static volatile boolean everOk = false;
@@ -34,15 +33,16 @@ public final class Root {
             String apk = c.getApplicationInfo().sourceDir;
             proc = Runtime.getRuntime().exec("su");
             os = proc.getOutputStream();
-            ready = new CountDownLatch(1);
+            // satu penanda per proses su: proses lama yang berhenti belakangan tidak bisa membangunkan start() yang baru
+            final CountDownLatch ready = new CountDownLatch(1);
             final Process p = proc;
-            Thread rd = new Thread(() -> readOut(p), "root-out");
+            Thread rd = new Thread(() -> readOut(p, ready), "root-out");
             rd.setDaemon(true);
             rd.start();
             Thread er = new Thread(() -> readErr(p), "root-err");
             er.setDaemon(true);
             er.start();
-            Thread w = new Thread(() -> watch(p), "root-watch");
+            Thread w = new Thread(() -> watch(p, ready), "root-watch");
             w.setDaemon(true);
             w.start();
             String cmd = "appops set " + pkg + " PROJECT_MEDIA allow\n"
@@ -76,7 +76,7 @@ public final class Root {
         start(c);
     }
 
-    private static void readOut(Process p) {
+    private static void readOut(Process p, CountDownLatch ready) {
         try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
             String line;
             while ((line = r.readLine()) != null) {
@@ -89,16 +89,14 @@ public final class Root {
                     directOk = parts.length > 4 && !"-".equals(parts[3]);
                     State.helperInfo = "siap";
                     State.log("Root helper siap. Langsung: " + evdev + ". Lewat Android: " + andr);
-                    CountDownLatch l = ready;
-                    if (l != null) l.countDown();
+                    ready.countDown();
                 } else if (line.startsWith("MODE")) {
                     boolean e = line.endsWith("E");
                     State.helperInfo = "siap, " + (e ? "langsung ke keyboard" : "lewat Android");
                     State.log("Cara kirim tombol: " + (e ? "langsung ke perangkat keyboard" : "lewat Android"));
                 } else if (line.startsWith("ERR")) {
                     State.log("Root helper: " + line);
-                    CountDownLatch l = ready;
-                    if (l != null && !State.helperOk) l.countDown();
+                    if (!State.helperOk) ready.countDown();
                 }
             }
         } catch (Throwable ignored) { }
@@ -114,10 +112,13 @@ public final class Root {
         } catch (Throwable ignored) { }
     }
 
-    private static void watch(Process p) {
+    private static void watch(Process p, CountDownLatch ready) {
         try {
             p.waitFor();
         } catch (InterruptedException ignored) { }
+        // Bangunkan start() DULU. start() memegang kunci Root.class selama menunggu, jadi kalau ini dilakukan
+        // setelah blok synchronized di bawah, su yang ditolak membuat start() menunggu penuh 20 detik.
+        ready.countDown();
         synchronized (Root.class) {
             if (p == proc) {
                 if (State.helperOk) State.log("Root helper berhenti");
@@ -128,8 +129,6 @@ public final class Root {
                 lastFail = State.now();
             }
         }
-        CountDownLatch l = ready;
-        if (l != null) l.countDown();
     }
 
     private static synchronized boolean send(String line) {

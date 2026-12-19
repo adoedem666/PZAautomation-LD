@@ -10,8 +10,8 @@ android {
         applicationId "com.pzaautomation.ld"
         minSdk 26
         targetSdk 34
-        versionCode 7
-        versionName "1.3.2"
+        versionCode 8
+        versionName "1.3.3"
     }
 
     // Kunci tetap: setiap APK baru ditandatangani dengan kunci yang SAMA,
@@ -29,8 +29,14 @@ android {
         debug {
             signingConfig signingConfigs.debug
         }
+        // APK yang dibagikan: release (tidak "debuggable", jadi Android menjalankannya lebih cepat).
+        // Ditandatangani dengan kunci yang sama, jadi tetap bisa dipasang menimpa versi debug lama.
+        // Kalau nanti minifyEnabled dinyalakan: RootHelper.main dipanggil lewat app_process (namanya saja),
+        // jadi wajib dijaga di proguard-rules.pro (aturannya sudah ada).
         release {
+            signingConfig signingConfigs.debug
             minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 

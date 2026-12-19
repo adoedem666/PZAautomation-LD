@@ -76,6 +76,8 @@ public class MainService extends Service {
         super.onCreate();
         CrashLog.install(this);
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        ((DisplayManager) getSystemService(DISPLAY_SERVICE)).registerDisplayListener(displayListener, main);
+        Prefs.get(this).registerOnSharedPreferenceChangeListener(prefListener);
         instance = this;
         alive = true;
         frameThread = new android.os.HandlerThread("frames");
@@ -144,6 +146,10 @@ public class MainService extends Service {
     public void onDestroy() {
         alive = false;
         State.stopAll();
+        try {
+            ((DisplayManager) getSystemService(DISPLAY_SERVICE)).unregisterDisplayListener(displayListener);
+            Prefs.get(this).unregisterOnSharedPreferenceChangeListener(prefListener);
+        } catch (Exception ignored) { }
         if (engine != null) engine.interrupt();
         if (keys != null) keys.stop();
         Root.stop();
@@ -213,11 +219,36 @@ public class MainService extends Service {
         projection = null;
     }
 
+    // Ukuran layar disimpan: di Android 9 setiap getRealSize() bertanya ke sistem (tidak di-cache), dan dulu
+    // ini dipanggil di setiap gambar. Sekarang hanya dibaca ulang kalau sistem memberi tahu layar berubah.
+    private final Object sizeLock = new Object();
+    private int dispW, dispH;
+    private volatile boolean displayChanged = true;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { }
+        @Override public void onDisplayRemoved(int id) { }
+        @Override public void onDisplayChanged(int id) {
+            if (id == Display.DEFAULT_DISPLAY) displayChanged = true;
+        }
+    };
+
+    private void readDisplay() {
+        synchronized (sizeLock) {
+            if (!displayChanged && dispW > 0) return;
+            displayChanged = false; // sebelum membaca: perubahan selama membaca tetap terlihat lain kali
+            DisplayManager dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+            Point p = new Point();
+            dm.getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
+            dispW = p.x;
+            dispH = p.y;
+        }
+    }
+
     private Point realSize() {
-        DisplayManager dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
-        Point p = new Point();
-        dm.getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
-        return p;
+        readDisplay();
+        synchronized (sizeLock) {
+            return new Point(dispW, dispH);
+        }
     }
 
     private void computeSizes() {
@@ -232,8 +263,13 @@ public class MainService extends Service {
 
     private synchronized void checkSize() {
         if (vd == null) return;
-        Point p = realSize();
-        if (p.x == realW && p.y == realH) return;
+        readDisplay();
+        int w, h;
+        synchronized (sizeLock) {
+            w = dispW;
+            h = dispH;
+        }
+        if (w == realW && h == realH) return;
         computeSizes();
         ImageReader old = reader;
         reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
@@ -288,13 +324,63 @@ public class MainService extends Service {
 
     // ================================================================== isi kotak
 
-    private Rect boxInCapture(SharedPreferences sp) {
-        int w = sp.getInt(Prefs.BOX_W, 0), h = sp.getInt(Prefs.BOX_H, 0);
+    // ================================================================== pengaturan untuk mesin
+
+    /**
+     * Pengaturan yang dipakai mesin di setiap gambar. Dibaca sekali lalu disimpan, dan dibaca ulang hanya kalau
+     * ada pengaturan yang berubah (dulu: sekitar 12 kali baca + contoh Enter / Revive diurai ulang setiap gambar).
+     */
+    private static final class Cfg {
+        int version;
+        int checkMs, minPct, minMatch, cooldown, enterKey, enterPress;
+        boolean keepInside, useSamples, flip;
+        Object[] refE, refR;
+        int boxX, boxY, boxW, boxH, boxSW, boxSH;
+    }
+
+    private volatile Cfg cfg;
+    private volatile int cfgVersion = 0;
+    // disimpan di field: SharedPreferences hanya memegang listener secara lemah
+    private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (p, k) -> cfgVersion++;
+
+    private Cfg cfg() {
+        int v = cfgVersion; // dibaca sebelum memuat: perubahan selama memuat membuat versi beda, dimuat ulang lagi
+        Cfg c = cfg;
+        if (c != null && c.version == v) return c;
+        SharedPreferences sp = Prefs.get(this);
+        c = new Cfg();
+        c.version = v;
+        c.checkMs = Math.max(0, sp.getInt(Prefs.CHECK_MS, Prefs.D_CHECK_MS));
+        c.minPct = Math.max(1, sp.getInt(Prefs.GREEN_PCT, Prefs.D_GREEN_PCT));
+        c.minMatch = sp.getInt(Prefs.MIN_MATCH, Prefs.D_MIN_MATCH);
+        c.cooldown = Math.max(50, sp.getInt(Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN));
+        c.enterKey = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
+        c.enterPress = sp.getInt(Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS);
+        c.keepInside = sp.getBoolean(Prefs.KEEP_INSIDE, true);
+        c.useSamples = sp.getBoolean(Prefs.USE_SAMPLES, false);
+        c.flip = sp.getBoolean(Prefs.FLIP, false);
+        c.refE = c.useSamples ? Prefs.ref(sp, Prefs.REF_ENTER) : null;
+        c.refR = c.useSamples ? Prefs.ref(sp, Prefs.REF_REVIVE) : null;
+        c.boxX = sp.getInt(Prefs.BOX_X, 0);
+        c.boxY = sp.getInt(Prefs.BOX_Y, 0);
+        c.boxW = sp.getInt(Prefs.BOX_W, 0);
+        c.boxH = sp.getInt(Prefs.BOX_H, 0);
+        c.boxSW = sp.getInt(Prefs.BOX_SW, -1);
+        c.boxSH = sp.getInt(Prefs.BOX_SH, -1);
+        cfg = c;
+        return c;
+    }
+
+    private final Rect boxRect = new Rect(); // dipakai ulang (hanya thread mesin)
+
+    private Rect boxInCapture(Cfg c) {
+        int w = c.boxW, h = c.boxH;
         if (w < 10 || h < 10) return null;
-        if (sp.getInt(Prefs.BOX_SW, -1) != realW || sp.getInt(Prefs.BOX_SH, -1) != realH) return null;
+        if (c.boxSW != realW || c.boxSH != realH) return null;
         float sx = (float) capW / realW, sy = (float) capH / realH;
-        int x = sp.getInt(Prefs.BOX_X, 0), y = sp.getInt(Prefs.BOX_Y, 0);
-        Rect r = new Rect(Math.round(x * sx), Math.round(y * sy), Math.round((x + w) * sx), Math.round((y + h) * sy));
+        int x = c.boxX, y = c.boxY;
+        Rect r = boxRect;
+        r.set(Math.round(x * sx), Math.round(y * sy), Math.round((x + w) * sx), Math.round((y + h) * sy));
         if (!r.intersect(0, 0, capW, capH) || r.width() < 4 || r.height() < 4) return null;
         return r;
     }
@@ -306,6 +392,11 @@ public class MainService extends Service {
     private boolean featOk;
     private final byte[] feat = new byte[Prefs.GRID_W * Prefs.GRID_H];
     private final byte[] img = new byte[Prefs.GRID_W * Prefs.GRID_H * 3];
+    // dipakai ulang di setiap gambar (dulu dibuat baru setiap gambar = banyak sampah untuk GC)
+    private final long[] cellSum = new long[Prefs.GRID_W * Prefs.GRID_H * 3];
+    private final int[] cellCnt = new int[Prefs.GRID_W * Prefs.GRID_H];
+    private final int[] patTot = new int[Prefs.GRID_W * Prefs.GRID_H];
+    private final int[] patNon = new int[Prefs.GRID_W * Prefs.GRID_H];
 
     private static boolean isGreen(int r, int g, int b) {
         return g >= 140 && g - r >= 60 && g - b >= 60;
@@ -347,8 +438,10 @@ public class MainService extends Service {
         Arrays.fill(colCnt, 0, cw, 0);
         Arrays.fill(rowCnt, 0, ch, 0);
         final int GW = Prefs.GRID_W, GH = Prefs.GRID_H;
-        long[] sum = new long[GW * GH * 3];
-        int[] cnt = new int[GW * GH];
+        final long[] sum = cellSum;
+        final int[] cnt = cellCnt;
+        Arrays.fill(sum, 0);
+        Arrays.fill(cnt, 0);
         int green = 0, red = 0;
         for (int y = 0; y < ch; y++) {
             int ry = flip ? h - 1 - (c.top + y) : c.top + y;
@@ -399,7 +492,9 @@ public class MainService extends Service {
         int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
         if (x0 >= cw || y0 >= ch || bw < 12 || bh < 5) return false;
         final int GW = Prefs.GRID_W, GH = Prefs.GRID_H;
-        int[] tot = new int[GW * GH], non = new int[GW * GH];
+        final int[] tot = patTot, non = patNon;
+        Arrays.fill(tot, 0);
+        Arrays.fill(non, 0);
         for (int y = y0; y <= y1; y++) {
             int gy = (y - y0) * GH / bh;
             for (int x = x0; x <= x1; x++) {
@@ -428,11 +523,13 @@ public class MainService extends Service {
     /** 1 = simpan contoh Enter Bunker, 2 = simpan contoh Revive. Dikerjakan oleh mesin utama. */
     public static volatile int sampleReq = 0;
 
-    private void takeSample(int which, SharedPreferences sp) throws InterruptedException {
+    private void takeSample(int which) throws InterruptedException {
         String name = which == 1 ? "Enter Bunker" : "Revive";
+        SharedPreferences sp = Prefs.get(this);
+        Cfg c = cfg();
         setPaused(false);
         checkSize();
-        Rect box = boxInCapture(sp);
+        Rect box = boxInCapture(c);
         if (box == null) {
             toast("Atur dulu kotak kuning (Atur kotak).");
             return;
@@ -447,11 +544,11 @@ public class MainService extends Service {
             return;
         }
         try {
-            scanBox(im, box, sp.getBoolean(Prefs.FLIP, false), true);
+            scanBox(im, box, c.flip, true);
         } finally {
             im.close();
         }
-        int minPct = Math.max(1, sp.getInt(Prefs.GREEN_PCT, Prefs.D_GREEN_PCT));
+        int minPct = c.minPct;
         String data;
         String mode;
         if (greenPct >= minPct && featOk) {
@@ -483,19 +580,19 @@ public class MainService extends Service {
         long lastPressAt = 0, lastPreview = 0;
         while (alive) {
             long start = State.now();
-            SharedPreferences sp = Prefs.get(this);
-            int checkMs = Math.max(0, sp.getInt(Prefs.CHECK_MS, Prefs.D_CHECK_MS));
+            Cfg c = cfg(); // pengaturan tersimpan: dibaca ulang hanya kalau ada yang berubah
+            int checkMs = c.checkMs;
             boolean waitNewFrame = false;
             try {
                 int req = sampleReq;
                 if (req != 0 && State.capturing) { // menunggu rekam layar kalau belum aktif
                     sampleReq = 0;
-                    takeSample(req, sp);
+                    takeSample(req);
                     continue;
                 }
                 // rekam layar hanya jalan kalau perlu: Enter nyala, atau Walk / Hold harus dilepas di dalam bunker
                 boolean needWatch = State.enterOn
-                        || (!sp.getBoolean(Prefs.KEEP_INSIDE, true) && (State.walkOn || State.holdOn));
+                        || (!c.keepInside && (State.walkOn || State.holdOn));
                 if (!State.capturing || !needWatch) {
                     setPaused(true);
                     State.inside = false;
@@ -507,17 +604,16 @@ public class MainService extends Service {
                 }
                 setPaused(false);
                 checkSize();
-                Rect box = boxInCapture(sp);
+                Rect box = boxInCapture(c);
                 if (box == null) {
                     State.enterStatus = "kotak belum diatur";
                     Thread.sleep(300);
                     continue;
                 }
-                boolean useSamples = sp.getBoolean(Prefs.USE_SAMPLES, false);
-                Object[] refE = useSamples ? Prefs.ref(sp, Prefs.REF_ENTER) : null;
-                Object[] refR = useSamples ? Prefs.ref(sp, Prefs.REF_REVIVE) : null;
-                int minPct = Math.max(1, sp.getInt(Prefs.GREEN_PCT, Prefs.D_GREEN_PCT));
-                int minMatch = sp.getInt(Prefs.MIN_MATCH, Prefs.D_MIN_MATCH);
+                boolean useSamples = c.useSamples;
+                Object[] refE = c.refE, refR = c.refR; // sudah diurai sekali, tidak setiap gambar
+                int minPct = c.minPct;
+                int minMatch = c.minMatch;
 
                 waitNewFrame = true;
                 Image im = acquire();
@@ -525,7 +621,7 @@ public class MainService extends Service {
                     long t0 = State.now();
                     boolean preview = State.previewWanted && t0 - lastPreview > 1000;
                     try {
-                        scanBox(im, box, sp.getBoolean(Prefs.FLIP, false), useSamples || preview);
+                        scanBox(im, box, c.flip, useSamples || preview);
                     } finally {
                         im.close();
                     }
@@ -566,12 +662,11 @@ public class MainService extends Service {
                     State.enterStatus = State.inside ? "di dalam bunker" : "menunggu Enter Bunker";
                 } else {
                     long now = State.now();
-                    int cooldown = Math.max(50, sp.getInt(Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN));
-                    boolean cooled = now - lastPressAt >= cooldown;
+                    boolean cooled = now - lastPressAt >= c.cooldown;
                     boolean pressNow = cooled && (!appearancePressed || freshSincePress >= FRESH_FRAMES);
                     if (pressNow) {
-                        int code = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
-                        int pressMs = sp.getInt(Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS);
+                        int code = c.enterKey;
+                        int pressMs = c.enterPress;
                         boolean ok = keys.pressEnter(code, pressMs);
                         if (ok) State.enterPresses++;
                         if (!appearancePressed) State.log("Enter Bunker terlihat (" + (useSamples ? "mirip " + State.matchEnter + "%"

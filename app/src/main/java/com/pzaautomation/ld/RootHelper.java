@@ -176,19 +176,23 @@ public final class RootHelper {
         return n;
     }
 
-    private static void writeEv(int type, int code, int value) throws Exception {
-        ByteBuffer b = ByteBuffer.allocate(evSize).order(ByteOrder.nativeOrder());
-        b.position(evSize - 8); // waktu dibiarkan 0, diisi oleh sistem
-        b.putShort((short) type).putShort((short) code).putInt(value);
-        ev.write(b.array());
-    }
+    /** Dua kejadian (tombol + SYN) dalam satu buffer yang dipakai ulang. Bagian waktu tetap 0, diisi oleh sistem. */
+    private static byte[] evBuf;
+    private static ByteBuffer evBB;
 
     private static void sendEv(int code, boolean down) throws Exception {
         int lx = Keys.linux(code);
         if (lx <= 0) throw new Exception("tombol " + code + " tidak punya kode keyboard");
-        writeEv(1, lx, down ? 1 : 0); // EV_KEY
-        writeEv(0, 0, 0);             // EV_SYN / SYN_REPORT
-        ev.flush();
+        if (evBuf == null) {
+            evBuf = new byte[evSize * 2];
+            evBB = ByteBuffer.wrap(evBuf).order(ByteOrder.nativeOrder());
+        }
+        evBB.position(evSize - 8);
+        evBB.putShort((short) 1).putShort((short) lx).putInt(down ? 1 : 0); // EV_KEY
+        evBB.position(evSize * 2 - 8);
+        evBB.putShort((short) 0).putShort((short) 0).putInt(0);            // EV_SYN / SYN_REPORT
+        // satu kali tulis: lebih sedikit panggilan sistem, dan tombol + SYN selalu sampai bersamaan
+        ev.write(evBuf);
     }
 
     private static void sendAndroid(int action, int code, long downTime) throws Exception {
