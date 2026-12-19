@@ -10,7 +10,8 @@ import android.view.View;
 /** Ikon kecil yang digambar sendiri (bukan huruf), supaya selalu pas di tengah tombolnya. */
 public class GlyphView extends View {
 
-    public static final int MIN = 0, CLOSE = 1, EXPAND = 2, GRIP = 3;
+    /** OPEN = panah ke bawah: buka panel (dulu ikon panah diagonal ⤢). */
+    public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3;
 
     private final int kind, sizePx;
     private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -18,6 +19,7 @@ public class GlyphView extends View {
     private final RectF rect = new RectF();
     private final Path path = new Path();
     private final float density;
+    private boolean round = false;
 
     public GlyphView(Context c, int kind, int color, int bgColor, float sizeDp) {
         super(c);
@@ -31,6 +33,12 @@ public class GlyphView extends View {
         fg.setStrokeCap(Paint.Cap.ROUND);
         fg.setStrokeJoin(Paint.Join.ROUND);
         setClickable(true);
+    }
+
+    /** Latar bulat penuh (lingkaran) alih-alih kotak bersudut bulat. */
+    public void setRound(boolean r) {
+        round = r;
+        invalidate();
     }
 
     /** Ganti warna latar (misalnya ✕ jadi merah terang saat menunggu ketukan kedua). */
@@ -48,8 +56,12 @@ public class GlyphView extends View {
     protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight();
         if (bg.getColor() >>> 24 != 0) {
-            rect.set(0, 0, w, h);
-            c.drawRoundRect(rect, 8 * density, 8 * density, bg);
+            if (round) {
+                c.drawCircle(w / 2f, h / 2f, Math.min(w, h) / 2f, bg);
+            } else {
+                rect.set(0, 0, w, h);
+                c.drawRoundRect(rect, 8 * density, 8 * density, bg);
+            }
         }
         switch (kind) {
             case MIN:
@@ -59,16 +71,12 @@ public class GlyphView extends View {
                 c.drawLine(w * 0.34f, h * 0.34f, w * 0.66f, h * 0.66f, fg);
                 c.drawLine(w * 0.66f, h * 0.34f, w * 0.34f, h * 0.66f, fg);
                 break;
-            case EXPAND:
+            case OPEN:
+                // panah ke bawah (chevron), sedikit di atas tengah supaya terlihat seimbang di dalam lingkaran
                 path.reset();
-                path.moveTo(w * 0.55f, h * 0.3f);
-                path.lineTo(w * 0.7f, h * 0.3f);
-                path.lineTo(w * 0.7f, h * 0.45f);
-                path.moveTo(w * 0.45f, h * 0.7f);
-                path.lineTo(w * 0.3f, h * 0.7f);
-                path.lineTo(w * 0.3f, h * 0.55f);
-                path.moveTo(w * 0.7f, h * 0.3f);
-                path.lineTo(w * 0.3f, h * 0.7f);
+                path.moveTo(w * 0.34f, h * 0.43f);
+                path.lineTo(w * 0.5f, h * 0.59f);
+                path.lineTo(w * 0.66f, h * 0.43f);
                 c.drawPath(path, fg);
                 break;
             case GRIP:

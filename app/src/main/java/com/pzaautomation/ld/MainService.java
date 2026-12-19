@@ -1361,13 +1361,14 @@ public class MainService extends Service {
 
         mini = row();
         mini.setPadding(dp(4), dp(4), dp(4), dp(4));
-        mini.setBackground(rounded(BG_PANEL, 18));
+        mini.setBackground(rounded(BG_PANEL, MINI_H / 2f + 4)); // bulat penuh di kedua ujung
         GlyphView grip = new GlyphView(this, GlyphView.GRIP, TXT_SEC, 0x00000000, MINI_H);
         mini.addView(grip);
         for (int i = 0; i < 4; i++) {
             final int k = i;
             TextView b = chip(SHORT[i], 12, CARD_OFF, Color.WHITE);
-            b.setPadding(dp(9), 0, dp(9), 0);
+            b.setPadding(dp(12), 0, dp(12), 0);
+            b.setBackground(rounded(CARD_OFF, MINI_H / 2f)); // pil
             b.setMinHeight(dp(MINI_H));
             b.setHeight(dp(MINI_H));
             b.setOnClickListener(v -> {
@@ -1377,7 +1378,8 @@ public class MainService extends Service {
             miniBtn[i] = b;
             mini.addView(b, wrap(i == 0 ? 2 : 4));
         }
-        GlyphView open = new GlyphView(this, GlyphView.EXPAND, Color.WHITE, BTN, MINI_H);
+        GlyphView open = new GlyphView(this, GlyphView.OPEN, Color.WHITE, BTN, MINI_H);
+        open.setRound(true);
         open.setOnClickListener(v -> { haptic(v); restorePanel(); });
         mini.addView(open, wrap(4));
         Arrays.fill(miniShown, -1);
@@ -1401,7 +1403,7 @@ public class MainService extends Service {
         for (int i = 0; i < 4; i++) {
             if (lv[i] == miniShown[i]) continue;
             miniShown[i] = lv[i];
-            miniBtn[i].setBackground(rounded(lv[i] == 1 ? BTN_GREEN : (lv[i] == 2 ? 0xFFB26A00 : CARD_OFF), 12));
+            miniBtn[i].setBackground(rounded(lv[i] == 1 ? BTN_GREEN : (lv[i] == 2 ? 0xFFB26A00 : CARD_OFF), MINI_H / 2f));
             miniBtn[i].setTextColor(lv[i] == 0 ? 0xFF9E9E9E : Color.WHITE);
         }
     }

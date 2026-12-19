@@ -26,7 +26,7 @@ Option: Walk / Hold **keep going inside the bunker** or **let go** while the red
 
 - Each card: tap the left side to turn it on/off. Tap a **key badge** to change or remove it, **[+]** to add one (an on-screen key picker opens; keys already in use are green).
 - **▸ Atur waktu (ms)**: live − / + for Enter press length and cooldown, auto tap interval and press length, and the auto tap mode.
-- **—** shrinks the panel to a small bar: tap **Enter / Walk / Hold / Tap** to toggle, **⤢** to open the panel, drag **⠇** to move. **✕** stops everything (tap it twice within 3 seconds).
+- **—** shrinks the panel to a small bar: tap **Enter / Walk / Hold / Tap** to toggle, the round **⌄** button to open the panel, drag **⠇** to move. **✕** stops everything (tap it twice within 3 seconds).
 - The app shows a setup checklist, status, a **Test key** button, the box preview with match %, and the log.
 
 ## Build
