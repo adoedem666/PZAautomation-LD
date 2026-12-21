@@ -80,7 +80,7 @@ public class MainService extends Service {
         Prefs.get(this).registerOnSharedPreferenceChangeListener(prefListener);
         instance = this;
         alive = true;
-        frameThread = new android.os.HandlerThread("frames", android.os.Process.THREAD_PRIORITY_DISPLAY);
+        frameThread = new android.os.HandlerThread("frames");
         frameThread.start();
         frameHandler = new Handler(frameThread.getLooper());
         keys = new KeyEngine(this);
@@ -580,10 +580,12 @@ public class MainService extends Service {
     // ================================================================== mesin Auto Enter Bunker
 
     private void engineLoop() {
-        KeyEngine.raisePriority();
         boolean visible = false, appearancePressed = false, otherLogged = false;
         int freshSincePress = 0;
         long lastPressAt = 0, lastPreview = 0;
+        // catatan waktu (ms): kapan Enter Bunker pertama terlihat, berapa kali F ditekan, gambar per detik
+        long seenAt = 0, frameAt = 0, fpsFrom = State.now();
+        int pressesNow = 0, fpsCount = 0, fps = 0, lagMs = -1;
         while (alive) {
             long start = State.now();
             Cfg c = cfg(); // pengaturan tersimpan: dibaca ulang hanya kalau ada yang berubah
@@ -605,6 +607,8 @@ public class MainService extends Service {
                     State.isEnter = false;
                     visible = false;
                     appearancePressed = false;
+                    seenAt = 0;
+                    pressesNow = 0;
                     State.pause(500); // nyala Auto Enter / minta contoh / rekam layar mulai membangunkan langsung
                     continue;
                 }
@@ -625,6 +629,17 @@ public class MainService extends Service {
                 Image im = acquire();
                 if (im != null) {
                     long t0 = State.now();
+                    frameAt = t0;
+                    // telat gambar = sekarang - waktu gambar dibuat sistem (kalau sistem mengisinya)
+                    long ts = im.getTimestamp();
+                    long lag = ts > 0 ? (System.nanoTime() - ts) / 1_000_000L : -1;
+                    lagMs = lag >= 0 && lag < 5000 ? (int) lag : -1;
+                    fpsCount++;
+                    if (t0 - fpsFrom >= 1000) {
+                        fps = (int) (fpsCount * 1000L / (t0 - fpsFrom));
+                        fpsCount = 0;
+                        fpsFrom = t0;
+                    }
                     boolean preview = State.previewWanted && t0 - lastPreview > 1000;
                     try {
                         scanBox(im, box, c.flip, useSamples || preview);
@@ -657,16 +672,24 @@ public class MainService extends Service {
                 }
                 if (!State.enterOn) {
                     // hanya melihat merah untuk "Di bunker: LEPAS" (tidak berputar tanpa jeda)
+                    seenAt = 0;
+                    pressesNow = 0;
                 } else if (useSamples && refE == null) {
                     State.enterStatus = "simpan contoh Enter dulu";
                     Thread.sleep(300);
                     continue;
                 } else if (!visible) {
-                    if (appearancePressed) State.log(State.inside ? "Masuk bunker (merah terlihat)" : "Enter Bunker hilang");
+                    if (appearancePressed) {
+                        State.log((State.inside ? "Masuk bunker (merah terlihat)" : "Enter Bunker hilang")
+                                + " +" + (frameAt - seenAt) + " ms setelah terlihat, F " + pressesNow + "x");
+                    }
+                    seenAt = 0;
+                    pressesNow = 0;
                     appearancePressed = false;
                     freshSincePress = 0;
                     State.enterStatus = State.inside ? "di dalam bunker" : "menunggu Enter Bunker";
                 } else {
+                    if (seenAt == 0) seenAt = frameAt; // gambar pertama yang menunjukkan Enter Bunker
                     long now = State.now();
                     boolean cooled = now - lastPressAt >= c.cooldown;
                     boolean pressNow = cooled && (!appearancePressed || freshSincePress >= FRESH_FRAMES);
@@ -674,10 +697,19 @@ public class MainService extends Service {
                         int code = c.enterKey;
                         int pressMs = c.enterPress;
                         boolean ok = keys.pressEnter(code, pressMs);
-                        if (ok) State.enterPresses++;
-                        if (!appearancePressed) State.log("Enter Bunker terlihat (" + (useSamples ? "mirip " + State.matchEnter + "%"
-                                : "hijau " + greenPct + "%") + "), tekan "
-                                + Keys.name(code) + (ok ? "" : " (gagal, root?)"));
+                        if (ok) {
+                            State.enterPresses++;
+                            pressesNow++;
+                        }
+                        if (!appearancePressed) {
+                            String t = ok ? " \u00B7 " + Keys.name(code) + " turun +" + (keys.lastDownAt - seenAt)
+                                    + " ms, lepas +" + (keys.lastUpAt - seenAt) + " ms" : "";
+                            State.log("Enter Bunker terlihat (" + (useSamples ? "mirip " + State.matchEnter + "%"
+                                    : "hijau " + greenPct + "%") + "), tekan " + Keys.name(code)
+                                    + (ok ? "" : " (gagal, root?)") + t
+                                    + (lagMs >= 0 ? " \u00B7 gambar telat " + lagMs + " ms" : "")
+                                    + (fps > 0 ? " \u00B7 " + fps + " fps" : ""));
+                        }
                         appearancePressed = true;
                         lastPressAt = State.now();
                         freshSincePress = 0;

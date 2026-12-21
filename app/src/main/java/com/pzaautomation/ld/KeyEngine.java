@@ -59,7 +59,6 @@ public final class KeyEngine {
     // ------------------------------------------------------------------ Walk + Auto hold
 
     private void holdLoop() {
-        raisePriority();
         while (running) {
             try {
                 Root.ensure(ctx);
@@ -114,13 +113,6 @@ public final class KeyEngine {
         }
     }
 
-    /** Prioritas sedikit lebih tinggi supaya waktu tekan tetap tepat saat Roblox membuat LDPlayer sibuk. */
-    static void raisePriority() {
-        try {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
-        } catch (Throwable ignored) { }
-    }
-
     private boolean isHeld(int k) {
         synchronized (held) {
             return held.contains(k);
@@ -130,7 +122,6 @@ public final class KeyEngine {
     // ------------------------------------------------------------------ Auto tap
 
     private void tapLoop() {
-        raisePriority();
         int next = 0;
         while (running) {
             try {
@@ -191,9 +182,15 @@ public final class KeyEngine {
             return false;
         }
         if (!Root.down(code)) return false;
+        lastDownAt = State.now();
         Thread.sleep(Math.max(1, pressMs));
-        return Root.up(code);
+        boolean ok = Root.up(code);
+        lastUpAt = State.now();
+        return ok;
     }
+
+    /** Waktu (State.now) tombol Enter terakhir turun / dilepas: untuk catatan waktu di log. */
+    public volatile long lastDownAt, lastUpAt;
 
     /** Tekan sekali untuk "Tes tombol". */
     public void testKey(int code) {
