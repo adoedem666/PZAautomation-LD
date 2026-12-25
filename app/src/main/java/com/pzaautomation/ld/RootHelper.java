@@ -8,6 +8,7 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 
 import java.io.BufferedReader;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.InputStreamReader;
@@ -16,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -27,6 +29,9 @@ import java.util.Map;
  *   M E|A      cara kirim: E = langsung ke perangkat keyboard (/dev/input), A = lewat Android
  *   P          cek hidup -> menjawab "PONG"
  * Kalau stdin tertutup (aplikasi berhenti), semua tombol dilepas lalu program selesai.
+ *
+ * Kalau kamu sendiri menekan lalu melepas tombol yang sedang ditahan (misalnya W saat Walk nyala), game mengira tombol
+ * itu dilepas. Karena itu program ini juga membaca keyboard, dan langsung menekan tombol itu lagi (menjawab "AGAIN <kode>").
  */
 public final class RootHelper {
     private RootHelper() { }
@@ -39,10 +44,14 @@ public final class RootHelper {
     private static FileOutputStream ev;
     private static String evPath = "", evName = "";
     private static int evSize = 24;
+    /** Semua perangkat keyboard: di salah satunya tombol yang kamu tekan sendiri muncul. */
+    private static final List<String> keyboards = new ArrayList<>();
 
     private static volatile boolean useEv = true;
     /** Tombol yang sedang ditekan -> waktu mulai ditekan. */
     private static final Map<Integer, Long> held = new HashMap<>();
+    /** Kapan kita terakhir melepas tombol. */
+    private static long ownUpAt = -1000;
 
     public static void main(String[] args) {
         String devName = "?";
@@ -66,6 +75,11 @@ public final class RootHelper {
         }
         useEv = ev != null;
         out("READY " + deviceId + " " + devName + " " + (ev != null ? evPath + " " + evName : "- -"));
+        for (String path : keyboards) {
+            Thread t = new Thread(() -> watch(path), "watch-" + path);
+            t.setDaemon(true);
+            t.start();
+        }
         try {
             BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
             String line;
@@ -99,7 +113,7 @@ public final class RootHelper {
         }
     }
 
-    private static void out(String s) {
+    private static synchronized void out(String s) {
         System.out.println(s);
         System.out.flush();
     }
@@ -142,6 +156,7 @@ public final class RootHelper {
                         String n = name.toLowerCase();
                         boolean kbd = (" " + handlers + " ").contains(" kbd ");
                         boolean bad = n.contains("touch") || n.contains("mouse") || n.contains("power") || n.contains("sleep");
+                        if (evn != null && kbd && !bad && bits >= 30) keyboards.add("/dev/input/" + evn);
                         if (evn != null && kbd && !bad && bits > bestBits) {
                             bestBits = bits;
                             bestPath = "/dev/input/" + evn;
@@ -202,20 +217,64 @@ public final class RootHelper {
         inject.invoke(im, e, 0); // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
     }
 
-    private static void down(int code) throws Exception {
+    /** Baca satu keyboard terus. Tidak memblokir apa pun: thread ini tidur sampai ada tombol. */
+    private static void watch(String path) {
+        try (FileInputStream in = new FileInputStream(path)) {
+            byte[] b = new byte[evSize * 64];
+            ByteBuffer bb = ByteBuffer.wrap(b).order(ByteOrder.nativeOrder());
+            int n;
+            while ((n = in.read(b)) > 0) {
+                for (int i = 0; i + evSize <= n; i += evSize) {
+                    int p = i + evSize - 8; // {jenis, kode, nilai} ada di akhir setiap kejadian
+                    if (bb.getShort(p) == 1 && bb.getInt(p + 4) == 0) lifted(bb.getShort(p + 2) & 0xFFFF, path.equals(evPath));
+                }
+            }
+        } catch (Throwable e) {
+            out("ERR baca " + path + ": " + e);
+        }
+    }
+
+    /**
+     * Sebuah tombol dilepas di keyboard. Kalau kita yang melepas, tombol itu sudah tidak ada di held.
+     * same: keyboard yang sama dengan tempat kita menulis, jadi untuk sistem tombol itu sekarang benar-benar lepas.
+     */
+    private static synchronized void lifted(int linux, boolean same) {
+        for (int code : held.keySet()) {
+            if (Keys.linux(code) != linux) continue;
+            try {
+                if (!useEv) {
+                    sendAndroid(KeyEvent.ACTION_DOWN, code, SystemClock.uptimeMillis());
+                } else {
+                    if (!same) {
+                        ownUpAt = SystemClock.uptimeMillis();
+                        sendEv(code, false); // di keyboard kita masih tertekan: tekan lagi saja tidak terlihat
+                    }
+                    sendEv(code, true); // kalau ternyata masih tertekan, sistem mengabaikannya
+                }
+                // lepasan kita sendiri yang baru terbaca sekarang bukan darimu
+                if (!same || SystemClock.uptimeMillis() - ownUpAt > 50) out("AGAIN " + code);
+            } catch (Throwable e) {
+                out("ERR " + e);
+            }
+            return;
+        }
+    }
+
+    private static synchronized void down(int code) throws Exception {
         if (held.containsKey(code)) return;
         long t = SystemClock.uptimeMillis();
         if (useEv) sendEv(code, true); else sendAndroid(KeyEvent.ACTION_DOWN, code, t);
         held.put(code, t);
     }
 
-    private static void up(int code) throws Exception {
+    private static synchronized void up(int code) throws Exception {
         Long t = held.remove(code);
+        ownUpAt = SystemClock.uptimeMillis();
         if (useEv) sendEv(code, false);
         else sendAndroid(KeyEvent.ACTION_UP, code, t != null ? t : SystemClock.uptimeMillis());
     }
 
-    private static void releaseAll() {
+    private static synchronized void releaseAll() {
         for (int code : new ArrayList<>(held.keySet())) {
             try { up(code); } catch (Throwable ignored) { }
         }

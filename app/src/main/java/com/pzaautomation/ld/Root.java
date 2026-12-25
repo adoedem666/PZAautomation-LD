@@ -94,12 +94,26 @@ public final class Root {
                     boolean e = line.endsWith("E");
                     State.helperInfo = "siap, " + (e ? "langsung ke keyboard" : "lewat Android");
                     State.log("Cara kirim tombol: " + (e ? "langsung ke perangkat keyboard" : "lewat Android"));
+                } else if (line.startsWith("AGAIN")) {
+                    pressedAgain(line.substring(5).trim());
                 } else if (line.startsWith("ERR")) {
                     State.log("Root helper: " + line);
                     if (!State.helperOk) ready.countDown();
                 }
             }
         } catch (Throwable ignored) { }
+    }
+
+    private static long againLogAt = -10_000;
+
+    /** Kamu melepas tombol yang sedang ditahan, dan helper sudah menekannya lagi. Dicatat paling sering tiap 3 detik. */
+    private static void pressedAgain(String code) {
+        long now = State.now();
+        if (now - againLogAt < 3000) return;
+        againLogAt = now;
+        try {
+            State.log("Kamu melepas " + Keys.name(Integer.parseInt(code)) + " di keyboard, ditekan lagi");
+        } catch (NumberFormatException ignored) { }
     }
 
     private static void readErr(Process p) {

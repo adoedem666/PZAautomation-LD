@@ -150,8 +150,8 @@ public class MainActivity extends Activity {
         toggle(ent, "Cocokkan dengan contoh (lebih lambat)", "Hanya perlu kalau ada tampilan hijau lain di kotak. Pakai "
                 + "Simpan Enter / Simpan Revive di panel; menunggu sampai cukup mirip sebelum menekan.", Prefs.USE_SAMPLES, false);
         stepper(ent, "Lama tekan", "Berapa lama tombol ditekan.", Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS, Prefs.ENTER_PRESS_STEPS, " ms");
-        stepper(ent, "Jeda setelah tekan", "Tidak menekan lagi selama ini, supaya tidak langsung keluar lagi.",
-                Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN, Prefs.ENTER_COOLDOWN_STEPS, " ms");
+        stepper(ent, "Tekan lagi setelah", "Hanya kalau tombolnya masih hijau setelah ditekan. Bunker baru selalu langsung ditekan.",
+                Prefs.ENTER_RETRY, Prefs.D_ENTER_RETRY, Prefs.ENTER_RETRY_STEPS, " ms");
         stepper(ent, "Jarak periksa kotak", "0 = setiap gambar baru dari layar (tercepat, tetap ringan). Naikkan hanya kalau LDPlayer terasa berat.", Prefs.CHECK_MS, Prefs.D_CHECK_MS, Prefs.CHECK_STEPS, " ms");
         minMatchRow = stepper(ent, "Kemiripan minimal", "Kalau mencocokkan contoh: seberapa mirip supaya ditekan.", Prefs.MIN_MATCH, Prefs.D_MIN_MATCH, Prefs.MATCH_STEPS, " %");
         stepper(ent, "Batas hijau", "Bagian kotak yang harus hijau terang supaya dianggap Enter Bunker.", Prefs.GREEN_PCT, Prefs.D_GREEN_PCT, Prefs.GREEN_STEPS, " %");

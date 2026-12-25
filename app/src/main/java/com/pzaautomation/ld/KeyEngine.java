@@ -113,6 +113,13 @@ public final class KeyEngine {
         }
     }
 
+    /** Lepas setelah ketukan. Tidak dilepas kalau Walk / Auto hold mulai menahannya selama ketukan itu. */
+    private boolean release(int k) {
+        synchronized (held) {
+            return held.contains(k) ? Root.ok() : Root.up(k);
+        }
+    }
+
     private boolean isHeld(int k) {
         synchronized (held) {
             return held.contains(k);
@@ -159,7 +166,7 @@ public final class KeyEngine {
                 boolean ok = true;
                 for (int k : now) ok &= Root.down(k);
                 Thread.sleep(press);
-                for (int k : now) Root.up(k);
+                for (int k : now) release(k);
                 if (ok && !now.isEmpty()) State.tapCount++;
                 long wait = every - (State.now() - start);
                 if (wait > 0) Thread.sleep(wait);
@@ -184,7 +191,7 @@ public final class KeyEngine {
         if (!Root.down(code)) return false;
         lastDownAt = State.now();
         Thread.sleep(Math.max(1, pressMs));
-        boolean ok = Root.up(code);
+        boolean ok = release(code);
         lastUpAt = State.now();
         return ok;
     }

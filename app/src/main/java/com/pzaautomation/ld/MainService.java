@@ -58,6 +58,13 @@ public class MainService extends Service {
     private static final String CHANNEL = "main";
     private static final int MAX_SIDE = 480;   // cukup untuk melihat warna tombol; lebih kecil = lebih ringan
     private static final int FRESH_FRAMES = 2;
+    /**
+     * Hijau dianggap hilang (siap untuk bunker berikutnya) setelah sebanyak ini gambar berturut-turut tanpa hijau, selama
+     * paling sedikit GONE_MS. Satu gambar saja bisa kedipan, dan F yang kedua akan mengeluarkanmu dari bunker.
+     */
+    private static final int GONE_FRAMES = 2, GONE_MS = 100;
+    /** Gambar secepat ini setelah tekan belum bisa berarti "hilang": game butuh lebih lama untuk memasukkanmu. */
+    private static final int AFTER_PRESS_MS = 200;
 
     public static volatile MainService instance;
 
@@ -337,7 +344,7 @@ public class MainService extends Service {
      */
     private static final class Cfg {
         int version;
-        int checkMs, minPct, minMatch, cooldown, enterKey, enterPress;
+        int checkMs, minPct, minMatch, retryMs, enterKey, enterPress;
         boolean keepInside, useSamples, flip;
         Object[] refE, refR;
         int boxX, boxY, boxW, boxH, boxSW, boxSH;
@@ -358,7 +365,7 @@ public class MainService extends Service {
         c.checkMs = Math.max(0, sp.getInt(Prefs.CHECK_MS, Prefs.D_CHECK_MS));
         c.minPct = Math.max(1, sp.getInt(Prefs.GREEN_PCT, Prefs.D_GREEN_PCT));
         c.minMatch = sp.getInt(Prefs.MIN_MATCH, Prefs.D_MIN_MATCH);
-        c.cooldown = Math.max(50, sp.getInt(Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN));
+        c.retryMs = Math.max(400, sp.getInt(Prefs.ENTER_RETRY, Prefs.D_ENTER_RETRY));
         c.enterKey = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
         c.enterPress = sp.getInt(Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS);
         c.keepInside = sp.getBoolean(Prefs.KEEP_INSIDE, true);
@@ -581,8 +588,8 @@ public class MainService extends Service {
 
     private void engineLoop() {
         boolean visible = false, appearancePressed = false, otherLogged = false;
-        int freshSincePress = 0;
-        long lastPressAt = 0, lastPreview = 0;
+        int freshSincePress = 0, gone = 0; // gambar baru sejak tekan: masih hijau / berturut-turut tanpa hijau
+        long lastPressAt = 0, goneAt = 0, lastPreview = 0;
         // catatan waktu (ms): kapan Enter Bunker pertama terlihat, berapa kali F ditekan, gambar per detik
         long seenAt = 0, frameAt = 0, fpsFrom = State.now();
         int pressesNow = 0, fpsCount = 0, fps = 0, lagMs = -1;
@@ -607,6 +614,7 @@ public class MainService extends Service {
                     State.isEnter = false;
                     visible = false;
                     appearancePressed = false;
+                    gone = 0;
                     seenAt = 0;
                     pressesNow = 0;
                     State.pause(500); // nyala Auto Enter / minta contoh / rekam layar mulai membangunkan langsung
@@ -656,7 +664,12 @@ public class MainService extends Service {
                     State.matchRevive = mR;
                     State.isEnter = visible;
                     State.inside = greenPct < minPct && redPct >= minPct;
-                    if (visible && appearancePressed) freshSincePress++;
+                    if (visible) {
+                        gone = 0;
+                        if (appearancePressed) freshSincePress++;
+                    } else if (appearancePressed && t0 - Math.max(0, lagMs) > lastPressAt + AFTER_PRESS_MS) {
+                        if (gone++ == 0) goneAt = t0;
+                    }
                     boolean other = useSamples && !visible && mE >= minMatch - 15 && mR >= 0;
                     if (other && !otherLogged) {
                         State.log("Mirip Revive, tidak ditekan (Enter " + mE + "%, Revive " + mR + "%)");
@@ -674,25 +687,30 @@ public class MainService extends Service {
                     // hanya melihat merah untuk "Di bunker: LEPAS" (tidak berputar tanpa jeda)
                     seenAt = 0;
                     pressesNow = 0;
+                    appearancePressed = false;
                 } else if (useSamples && refE == null) {
                     State.enterStatus = "simpan contoh Enter dulu";
                     Thread.sleep(300);
                     continue;
                 } else if (!visible) {
-                    if (appearancePressed) {
+                    // (layar yang diam tidak mengirim gambar baru, jadi setelah 250 ms satu gambar cukup)
+                    boolean over = gone > 0 && State.now() - goneAt >= (gone >= GONE_FRAMES ? GONE_MS : 250);
+                    if (appearancePressed && over) {
                         State.log((State.inside ? "Masuk bunker (merah terlihat)" : "Enter Bunker hilang")
-                                + " +" + (frameAt - seenAt) + " ms setelah terlihat, F " + pressesNow + "x");
+                                + " +" + (goneAt - seenAt) + " ms setelah terlihat, " + Keys.name(c.enterKey) + " " + pressesNow + "x");
                     }
-                    seenAt = 0;
-                    pressesNow = 0;
-                    appearancePressed = false;
-                    freshSincePress = 0;
+                    if (!appearancePressed || over) { // siap: yang berikutnya langsung ditekan
+                        seenAt = 0;
+                        pressesNow = 0;
+                        appearancePressed = false;
+                        freshSincePress = 0;
+                    }
                     State.enterStatus = State.inside ? "di dalam bunker" : "menunggu Enter Bunker";
                 } else {
                     if (seenAt == 0) seenAt = frameAt; // gambar pertama yang menunjukkan Enter Bunker
                     long now = State.now();
-                    boolean cooled = now - lastPressAt >= c.cooldown;
-                    boolean pressNow = cooled && (!appearancePressed || freshSincePress >= FRESH_FRAMES);
+                    boolean pressNow = !appearancePressed
+                            || (now - lastPressAt >= c.retryMs && freshSincePress >= FRESH_FRAMES);
                     if (pressNow) {
                         int code = c.enterKey;
                         int pressMs = c.enterPress;
@@ -712,10 +730,10 @@ public class MainService extends Service {
                         }
                         appearancePressed = true;
                         lastPressAt = State.now();
-                        freshSincePress = 0;
+                        freshSincePress = gone = 0;
                         State.enterStatus = "terlihat, menekan " + Keys.name(code);
                     } else {
-                        State.enterStatus = cooled ? "masih terlihat, tekan lagi" : "jeda setelah tekan";
+                        State.enterStatus = "sudah ditekan, menunggu hijaunya hilang";
                     }
                 }
             } catch (InterruptedException e) {
@@ -1254,7 +1272,7 @@ public class MainService extends Service {
         timesBox = new LinearLayout(this);
         timesBox.setOrientation(LinearLayout.VERTICAL);
         adjustRow(timesBox, "Enter: lama tekan", Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS, Prefs.ENTER_PRESS_STEPS);
-        adjustRow(timesBox, "Enter: jeda setelah tekan", Prefs.ENTER_COOLDOWN, Prefs.D_ENTER_COOLDOWN, Prefs.ENTER_COOLDOWN_STEPS);
+        adjustRow(timesBox, "Enter: tekan lagi setelah", Prefs.ENTER_RETRY, Prefs.D_ENTER_RETRY, Prefs.ENTER_RETRY_STEPS);
         adjustRow(timesBox, "Tap: tiap", Prefs.AT_EVERY, Prefs.D_AT_EVERY, Prefs.AT_EVERY_STEPS);
         adjustRow(timesBox, "Tap: lama tekan", Prefs.AT_PRESS, Prefs.D_AT_PRESS, Prefs.AT_PRESS_STEPS);
         modeChip = chip("", 11, BTN, Color.WHITE);

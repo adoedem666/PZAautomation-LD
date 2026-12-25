@@ -25,10 +25,14 @@ public final class Prefs {
     public static final int D_ENTER_PRESS = 100;
     public static final int[] ENTER_PRESS_STEPS = { 30, 50, 80, 100, 120, 150, 200, 250, 300, 400, 500 };
 
-    /** Jeda wajib setelah setiap tekan sebelum boleh menekan lagi (ms). */
-    public static final String ENTER_COOLDOWN = "enter_cooldown";
-    public static final int D_ENTER_COOLDOWN = 1000;
-    public static final int[] ENTER_COOLDOWN_STEPS = { 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000 };
+    /**
+     * Tombolnya masih hijau setelah ditekan, jadi tekanannya mungkin tidak masuk: tekan lagi setelah ini (ms).
+     * Bunker baru tidak menunggu ini. Minimal 400: setelah tekan yang berhasil pun tombol masih hijau sebentar.
+     * (Sampai 1.3.6 ada jeda tetap setelah setiap tekan, "enter_cooldown".)
+     */
+    public static final String ENTER_RETRY = "enter_retry";
+    public static final int D_ENTER_RETRY = 600;
+    public static final int[] ENTER_RETRY_STEPS = { 400, 500, 600, 750, 1000, 1500, 2000 };
 
     /** Jarak minimal antar pemeriksaan kotak (ms). 0 = periksa setiap gambar baru dari layar (tercepat). */
     public static final String CHECK_MS = "check_ms";
