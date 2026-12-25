@@ -9,8 +9,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Sambungan ke RootHelper (berjalan dengan root di dalam emulator).
- * Saat mulai juga memberi izin rekam layar dan tampil-di-atas untuk aplikasi ini (appops), jadi tidak ada dialog izin.
+ * The connection to RootHelper (which runs as root inside the emulator). Starting it also allows screen capture and drawing
+ * over other apps for this app (appops), so Android doesn't ask.
  */
 public final class Root {
     private Root() { }
@@ -18,22 +18,22 @@ public final class Root {
     private static Process proc;
     private static volatile OutputStream os;
     private static volatile long lastFail = 0;
-    /** Helper pernah berhasil jalan: hanya kalau begitu dicoba hidupkan lagi otomatis (tidak memunculkan izin root berulang). */
+    /** The helper has worked before: only then it is restarted by itself (so the root question doesn't come again and again). */
     private static volatile boolean everOk = false;
 
     public static boolean ok() { return State.helperOk && os != null; }
 
-    /** Mulai root helper (memblokir sampai siap, maks. 20 detik). Jangan dipanggil dari thread utama. */
+    /** Start the root helper (waits until it is ready, at most 20 seconds). Not on the main thread. */
     public static synchronized boolean start(Context c) {
         if (ok()) return true;
         stopQuietly();
-        State.helperInfo = "meminta root...";
+        State.helperInfo = "asking for root...";
         try {
             String pkg = c.getPackageName();
             String apk = c.getApplicationInfo().sourceDir;
             proc = Runtime.getRuntime().exec("su");
             os = proc.getOutputStream();
-            // satu penanda per proses su: proses lama yang berhenti belakangan tidak bisa membangunkan start() yang baru
+            // one latch per su process, so an old process that stops later can't wake a new start()
             final CountDownLatch ready = new CountDownLatch(1);
             final Process p = proc;
             Thread rd = new Thread(() -> readOut(p, ready), "root-out");
@@ -55,22 +55,22 @@ public final class Root {
             if (got) {
                 setMode(Prefs.get(c).getBoolean(Prefs.KEY_DIRECT, true));
             } else {
-                State.helperInfo = "root ditolak / tidak tersedia";
-                State.log("Root tidak tersedia. Nyalakan root di pengaturan LDPlayer lalu izinkan.");
+                State.helperInfo = "not available or refused";
+                State.log("Root isn't available. Turn on root in LDPlayer's settings and allow it.");
                 stopQuietly();
                 lastFail = State.now();
             }
             return got;
         } catch (Throwable e) {
-            State.helperInfo = "root tidak tersedia";
-            State.log("Root gagal: " + e.getMessage());
+            State.helperInfo = "not available";
+            State.log("Root failed: " + e.getMessage());
             stopQuietly();
             lastFail = State.now();
             return false;
         }
     }
 
-    /** Coba hidupkan lagi kalau mati setelah pernah jalan (paling sering tiap 5 detik). */
+    /** Restart it when it stopped after it had worked (every 5 seconds at most). */
     public static void ensure(Context c) {
         if (ok() || !everOk || State.now() - lastFail < 5000) return;
         start(c);
@@ -85,15 +85,15 @@ public final class Root {
                     everOk = true;
                     String[] parts = line.split(" ");
                     String andr = parts.length > 2 ? parts[2] + " (id " + parts[1] + ")" : "?";
-                    String evdev = parts.length > 4 && !"-".equals(parts[3]) ? parts[4] + " (" + parts[3] + ")" : "tidak ada";
+                    String evdev = parts.length > 4 && !"-".equals(parts[3]) ? parts[4] + " (" + parts[3] + ")" : "none";
                     directOk = parts.length > 4 && !"-".equals(parts[3]);
-                    State.helperInfo = "siap";
-                    State.log("Root helper siap. Langsung: " + evdev + ". Lewat Android: " + andr);
+                    State.helperInfo = "ready";
+                    State.log("Root is ready. Keyboard: " + evdev + ". Through Android: " + andr);
                     ready.countDown();
                 } else if (line.startsWith("MODE")) {
                     boolean e = line.endsWith("E");
-                    State.helperInfo = "siap, " + (e ? "langsung ke keyboard" : "lewat Android");
-                    State.log("Cara kirim tombol: " + (e ? "langsung ke perangkat keyboard" : "lewat Android"));
+                    State.helperInfo = "ready, " + (e ? "straight into the keyboard" : "through Android");
+                    State.log("Keys are sent " + (e ? "straight into the keyboard" : "through Android"));
                 } else if (line.startsWith("AGAIN")) {
                     pressedAgain(line.substring(5).trim());
                 } else if (line.startsWith("ERR")) {
@@ -106,13 +106,13 @@ public final class Root {
 
     private static long againLogAt = -10_000;
 
-    /** Kamu melepas tombol yang sedang ditahan, dan helper sudah menekannya lagi. Dicatat paling sering tiap 3 detik. */
+    /** You let go of a key that the app holds, and the helper pressed it again. Logged every 3 seconds at most. */
     private static void pressedAgain(String code) {
         long now = State.now();
         if (now - againLogAt < 3000) return;
         againLogAt = now;
         try {
-            State.log("Kamu melepas " + Keys.name(Integer.parseInt(code)) + " di keyboard, ditekan lagi");
+            State.log("You let go of " + Keys.name(Integer.parseInt(code)) + " on the keyboard, pressed again");
         } catch (NumberFormatException ignored) { }
     }
 
@@ -130,14 +130,14 @@ public final class Root {
         try {
             p.waitFor();
         } catch (InterruptedException ignored) { }
-        // Bangunkan start() DULU. start() memegang kunci Root.class selama menunggu, jadi kalau ini dilakukan
-        // setelah blok synchronized di bawah, su yang ditolak membuat start() menunggu penuh 20 detik.
+        // Wake start() FIRST: it holds the lock of Root.class while it waits, so after the synchronized block below a
+        // refused su would make it wait the full 20 seconds.
         ready.countDown();
         synchronized (Root.class) {
             if (p == proc) {
-                if (State.helperOk) State.log("Root helper berhenti");
+                if (State.helperOk) State.log("Root stopped");
                 State.helperOk = false;
-                State.helperInfo = "berhenti";
+                State.helperInfo = "stopped";
                 os = null;
                 proc = null;
                 lastFail = State.now();
@@ -153,17 +153,17 @@ public final class Root {
             return true;
         } catch (Throwable e) {
             State.helperOk = false;
-            State.helperInfo = "terputus";
+            State.helperInfo = "connection lost";
             os = null;
             lastFail = State.now();
             return false;
         }
     }
 
-    /** Perangkat keyboard untuk cara "langsung" ditemukan. */
+    /** A keyboard device to write into was found. */
     public static volatile boolean directOk = false;
 
-    /** true = langsung ke perangkat keyboard, false = lewat Android. */
+    /** true = straight into the keyboard device, false = through Android. */
     public static void setMode(boolean direct) {
         if (ok()) send("M " + (direct ? "E" : "A"));
     }
@@ -186,7 +186,7 @@ public final class Root {
         final Process p = proc;
         proc = null;
         if (p != null) {
-            // beri waktu helper melepas tombol sebelum dimatikan
+            // give the helper time to lift its keys
             new Thread(() -> {
                 try { Thread.sleep(500); } catch (InterruptedException ignored) { }
                 try { p.destroy(); } catch (Throwable ignored) { }

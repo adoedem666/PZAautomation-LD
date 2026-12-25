@@ -7,124 +7,93 @@ import android.view.KeyEvent;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Semua pengaturan, disimpan otomatis di perangkat. */
+/** All settings, saved on the device. */
 public final class Prefs {
     private Prefs() { }
 
+    private static final String SCHEMA = "schema";
+    private static volatile boolean migrated = false;
+
     public static SharedPreferences get(Context c) {
-        return c.getApplicationContext().getSharedPreferences("pza_ld", Context.MODE_PRIVATE);
+        SharedPreferences sp = c.getApplicationContext().getSharedPreferences("pza_ld", Context.MODE_PRIVATE);
+        if (!migrated) {
+            synchronized (Prefs.class) {
+                if (!migrated) migrate(sp);
+                migrated = true;
+            }
+        }
+        return sp;
     }
 
-    // ------------------------------------------------------------------ Auto Enter Bunker
-    /** Tombol keyboard untuk masuk bunker. */
+    /** Settings from older versions. */
+    private static void migrate(SharedPreferences sp) {
+        if (sp.getInt(SCHEMA, 0) >= 1) return;
+        SharedPreferences.Editor e = sp.edit().putInt(SCHEMA, 1);
+        // Up to 1.3.7 Enter counted bright green in a yellow box. Now it watches the colour of one small spot (E). E starts
+        // on the left part of the old box: the button is plain green there, further right come its picture and its text.
+        int w = sp.getInt("box_w", 0), h = sp.getInt("box_h", 0);
+        if (w >= 10 && h >= 10 && !sp.contains(ENTER_X)) {
+            e.putInt(ENTER_X, sp.getInt("box_x", 0) + Math.round(w * 0.18f)).putInt(ENTER_Y, sp.getInt("box_y", 0) + h / 2)
+                    .putInt(ENTER_SW, sp.getInt("box_sw", -1)).putInt(ENTER_SH, sp.getInt("box_sh", -1));
+        }
+        for (String old : new String[] { "box_x", "box_y", "box_w", "box_h", "box_mx", "box_my", "box_sw", "box_sh",
+                "ref_enter", "ref_revive", "use_samples", "min_match", "green_pct", "keep_inside", "enter_cooldown" }) {
+            e.remove(old);
+        }
+        e.apply();
+    }
+
+    // ------------------------------------------------------------------ Enter
+    /** The key that gets you into the bunker. */
     public static final String ENTER_KEY = "enter_key";
     public static final int D_ENTER_KEY = KeyEvent.KEYCODE_F;
 
-    /** Lama tombol ditekan (ms). */
+    /**
+     * Time from the button showing up to pressing the key (ms). The game ignores a key that comes right when the button
+     * appears, and then only the second press works.
+     */
+    public static final String ENTER_WAIT = "enter_wait";
+    public static final int D_ENTER_WAIT = 150;
+    public static final int[] ENTER_WAIT_STEPS = { 0, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 500, 600 };
+
+    /** How long the key is pressed (ms). */
     public static final String ENTER_PRESS = "enter_press";
     public static final int D_ENTER_PRESS = 100;
     public static final int[] ENTER_PRESS_STEPS = { 30, 50, 80, 100, 120, 150, 200, 250, 300, 400, 500 };
 
     /**
-     * Tombolnya masih hijau setelah ditekan, jadi tekanannya mungkin tidak masuk: tekan lagi setelah ini (ms).
-     * Bunker baru tidak menunggu ini. Minimal 400: setelah tekan yang berhasil pun tombol masih hijau sebentar.
-     * (Sampai 1.3.6 ada jeda tetap setelah setiap tekan, "enter_cooldown".)
+     * The button is still there after the press, so the press probably didn't work: press again after this (ms). A new
+     * bunker doesn't wait for this. Not shorter than 400: after a good press the button stays green for a moment too.
      */
     public static final String ENTER_RETRY = "enter_retry";
     public static final int D_ENTER_RETRY = 600;
     public static final int[] ENTER_RETRY_STEPS = { 400, 500, 600, 750, 1000, 1500, 2000 };
 
-    /** Jarak minimal antar pemeriksaan kotak (ms). 0 = periksa setiap gambar baru dari layar (tercepat). */
+    /** Shortest time between two looks at the spot (ms). 0 = every new picture from the screen (fastest). */
     public static final String CHECK_MS = "check_ms";
     public static final int D_CHECK_MS = 0;
     public static final int[] CHECK_STEPS = { 0, 16, 30, 50, 80, 100, 150, 200, 300 };
 
-    /** Minimal bagian kotak yang hijau terang (mode hijau, persen). */
-    public static final String GREEN_PCT = "green_pct";
-    public static final int D_GREEN_PCT = 10;
-    public static final int[] GREEN_STEPS = { 3, 5, 8, 10, 15, 20, 30, 40 };
+    /** E: the spot on the Enter Bunker button that is watched (screen coordinates of its middle, and of its marker). */
+    public static final String ENTER_X = "enter_x", ENTER_Y = "enter_y", ENTER_MX = "enter_mx", ENTER_MY = "enter_my";
+    /** The screen size E was placed on: it only counts for that size. */
+    public static final String ENTER_SW = "enter_sw", ENTER_SH = "enter_sh";
+    /** The colour that means "Enter Bunker is showing" (0xRRGGBB). It can be picked from the screen. */
+    public static final String ENTER_COLOR = "enter_color";
+    public static final int D_ENTER_COLOR = 0x20C638;
 
-    /**
-     * Cocokkan dengan contoh Enter / Revive yang disimpan (lebih lambat, hanya perlu kalau ada tampilan hijau lain
-     * di kotak). Mati (bawaan) = tekan begitu kotak cukup hijau terang, di gambar pertama.
-     */
-    public static final String USE_SAMPLES = "use_samples";
+    /** Where E is, or null when it hasn't been placed. */
+    public static int[] enterSpot(SharedPreferences sp) {
+        int x = sp.getInt(ENTER_X, -1), y = sp.getInt(ENTER_Y, -1);
+        return x < 0 || y < 0 ? null : new int[] { x, y };
+    }
 
-    /** Kemiripan minimal dengan contoh Enter supaya tombol ditekan (persen). */
-    public static final String MIN_MATCH = "min_match";
-    public static final int D_MIN_MATCH = 75;
-    public static final int[] MATCH_STEPS = { 50, 60, 65, 70, 75, 80, 85, 90, 95 };
+    public static int enterColor(SharedPreferences sp) { return sp.getInt(ENTER_COLOR, D_ENTER_COLOR); }
 
-    /** Gambar rekaman terbalik 180 derajat (jarang). */
+    /** The captured picture is upside down (rare). */
     public static final String FLIP = "flip";
 
-    // kotak tempat tombol / tulisan Enter Bunker muncul (koordinat layar)
-    public static final String BOX_X = "box_x", BOX_Y = "box_y", BOX_W = "box_w", BOX_H = "box_h";
-    public static final String BOX_MX = "box_mx", BOX_MY = "box_my", BOX_SW = "box_sw", BOX_SH = "box_sh";
-
-    // ------------------------------------------------------------------ contoh (Enter vs Revive)
-    /**
-     * Contoh yang disimpan dari layar. "g:" + pola tulisan di dalam tombol hijau (mode hijau), atau
-     * "i:" + gambar kecil seluruh kotak (mode gambar, untuk tampilan yang tidak hijau).
-     */
-    public static final String REF_ENTER = "ref_enter", REF_REVIVE = "ref_revive";
-    public static final int GRID_W = 24, GRID_H = 8;
-
-    public static String encode(byte[] f) {
-        StringBuilder sb = new StringBuilder(f.length * 2);
-        for (byte b : f) {
-            int v = b & 0xFF;
-            sb.append(Character.forDigit(v >> 4, 16)).append(Character.forDigit(v & 15, 16));
-        }
-        return sb.toString();
-    }
-
-    public static byte[] decodeHex(String s) {
-        if (s == null || (s.length() & 1) != 0) return null;
-        byte[] out = new byte[s.length() / 2];
-        for (int i = 0; i < out.length; i++) {
-            int hi = Character.digit(s.charAt(i * 2), 16), lo = Character.digit(s.charAt(i * 2 + 1), 16);
-            if (hi < 0 || lo < 0) return null;
-            out[i] = (byte) ((hi << 4) | lo);
-        }
-        return out;
-    }
-
-    /** Contoh yang tersimpan: [0] = 'g' atau 'i', [1] = datanya. null kalau belum ada / rusak. */
-    public static Object[] ref(SharedPreferences sp, String key) {
-        String s = sp.getString(key, null);
-        if (s == null || s.length() < 3 || s.charAt(1) != ':') return null;
-        char t = s.charAt(0);
-        byte[] d = decodeHex(s.substring(2));
-        if (d == null) return null;
-        if (t == 'g' && d.length == GRID_W * GRID_H) return new Object[] { 'g', d };
-        if (t == 'i' && d.length == GRID_W * GRID_H * 3) return new Object[] { 'i', d };
-        return null;
-    }
-
-    /** Kemiripan pola tulisan di dalam tombol hijau (0..100). Hanya bagian bukan-hijau yang dihitung. */
-    public static int greenSimilarity(byte[] a, byte[] b) {
-        if (a == null || b == null || a.length != b.length) return -1;
-        long diff = 0, mass = 0;
-        for (int i = 0; i < a.length; i++) {
-            int x = a[i] & 0xFF, y = b[i] & 0xFF;
-            diff += Math.abs(x - y);
-            mass += Math.max(x, y);
-        }
-        if (mass == 0) return 100;
-        return (int) Math.max(0, Math.round(100.0 * (1.0 - (double) diff / mass)));
-    }
-
-    /** Kemiripan gambar kecil seluruh kotak (0..100): beda rata-rata 0 = 100%, beda 64 atau lebih = 0%. */
-    public static int imageSimilarity(byte[] a, byte[] b) {
-        if (a == null || b == null || a.length != b.length) return -1;
-        long diff = 0;
-        for (int i = 0; i < a.length; i++) diff += Math.abs((a[i] & 0xFF) - (b[i] & 0xFF));
-        double mean = (double) diff / a.length;
-        return (int) Math.max(0, Math.round(100.0 - mean * 100.0 / 64.0));
-    }
-
-    // ------------------------------------------------------------------ tombol keyboard (Walk / Hold / Tap)
+    // ------------------------------------------------------------------ keys (Walk / Hold / Tap)
     public static final String WALK_KEYS = "walk_keys", HOLD_KEYS = "hold_keys", TAP_KEYS = "tap_keys";
     public static final int MAX_WALK = 4, MAX_HOLD = 5, MAX_TAP = 5;
 
@@ -156,29 +125,26 @@ public final class Prefs {
         sp.edit().putString(listKey, sb.toString()).apply();
     }
 
-    /** Auto tap: jarak antar ketukan (ms). */
+    /** Tap: time from one tap to the next (ms). */
     public static final String AT_EVERY = "at_every";
     public static final int D_AT_EVERY = 200;
     public static final int[] AT_EVERY_STEPS = { 50, 80, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000 };
-    /** Auto tap: lama tiap tekanan (ms). */
+    /** Tap: how long each tap presses (ms). */
     public static final String AT_PRESS = "at_press";
     public static final int D_AT_PRESS = 80;
     public static final int[] AT_PRESS_STEPS = { 20, 30, 50, 80, 100, 120, 150, 200, 300 };
-    /** Auto tap: semua tombol bersamaan (true) atau satu per satu bergantian (false). */
+    /** Tap: all keys at the same time (true) or one after another (false). */
     public static final String AT_ALL = "at_all";
 
-    /** Cara kirim tombol: true = langsung ke perangkat keyboard (/dev/input, seperti keyboard sungguhan), false = lewat Android. */
+    /** How keys are sent: true = straight into the keyboard device (like a real keyboard), false = through Android. */
     public static final String KEY_DIRECT = "key_direct";
-
-    /** Walk / Hold tetap ditekan saat di dalam bunker (tombol merah Exit Bunker terlihat). */
-    public static final String KEEP_INSIDE = "keep_inside";
 
     // ------------------------------------------------------------------ panel
     public static final String PANEL_X = "panel_x", PANEL_Y = "panel_y";
     public static final String PANEL_MIN = "panel_min";
     public static final String PANEL_TIMES = "panel_times";
 
-    /** Langkah berikutnya untuk tombol - / + (benar juga kalau nilai di antara dua langkah). */
+    /** The next value for a - / + button (also right when the current value lies between two steps). */
     public static int step(int[] steps, int cur, int dir) {
         if (dir > 0) {
             for (int s : steps) if (s > cur) return s;

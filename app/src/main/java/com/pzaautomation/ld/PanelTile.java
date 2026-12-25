@@ -6,7 +6,7 @@ import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
-/** Tombol cepat di panel notifikasi: ketuk = mulai / tampilkan panel. */
+/** Quick settings tile: starts the app or shows the panel. */
 public class PanelTile extends TileService {
 
     @Override

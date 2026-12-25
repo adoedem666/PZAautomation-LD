@@ -21,36 +21,36 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Program kecil yang dijalankan dengan ROOT (lewat su + app_process), bukan bagian dari aplikasi biasa.
- * Membaca perintah dari stdin, satu per baris:
- *   D <kode>   tombol ditekan (tetap ditekan sampai U)
- *   U <kode>   tombol dilepas
- *   R          lepas semua tombol
- *   M E|A      cara kirim: E = langsung ke perangkat keyboard (/dev/input), A = lewat Android
- *   P          cek hidup -> menjawab "PONG"
- * Kalau stdin tertutup (aplikasi berhenti), semua tombol dilepas lalu program selesai.
+ * A small program that runs as ROOT (through su and app_process), not as part of the app.
+ * It reads commands from stdin, one per line:
+ *   D <code>   press a key (it stays down until U)
+ *   U <code>   lift a key
+ *   R          lift all keys
+ *   M E|A      how to send keys: E = straight into the keyboard device (/dev/input), A = through Android
+ *   P          are you there -> answers "PONG"
+ * When stdin closes (the app stopped), it lifts all keys and ends.
  *
- * Kalau kamu sendiri menekan lalu melepas tombol yang sedang ditahan (misalnya W saat Walk nyala), game mengira tombol
- * itu dilepas. Karena itu program ini juga membaca keyboard, dan langsung menekan tombol itu lagi (menjawab "AGAIN <kode>").
+ * When you press and release a key that the app holds (W while Walk is on), the game thinks it is up. So this program also
+ * reads the keyboards and presses the key again at once (and answers "AGAIN <code>").
  */
 public final class RootHelper {
     private RootHelper() { }
 
-    // --- cara A: lewat Android (InputManager)
+    // --- way A: through Android (InputManager)
     private static Object im;
     private static Method inject;
     private static int deviceId = KeyCharacterMap.VIRTUAL_KEYBOARD;
-    // --- cara E: langsung ke perangkat keyboard (seperti keyboard sungguhan)
+    // --- way E: straight into the keyboard device (like a real keyboard)
     private static FileOutputStream ev;
     private static String evPath = "", evName = "";
     private static int evSize = 24;
-    /** Semua perangkat keyboard: di salah satunya tombol yang kamu tekan sendiri muncul. */
+    /** All keyboard devices: the keys you press yourself come from one of them. */
     private static final List<String> keyboards = new ArrayList<>();
 
     private static volatile boolean useEv = true;
-    /** Tombol yang sedang ditekan -> waktu mulai ditekan. */
+    /** The keys that are down -> since when. */
     private static final Map<Integer, Long> held = new HashMap<>();
-    /** Kapan kita terakhir melepas tombol. */
+    /** When this program last lifted a key. */
     private static long ownUpAt = -1000;
 
     public static void main(String[] args) {
@@ -70,7 +70,7 @@ public final class RootHelper {
             out("ERR evdev: " + e);
         }
         if (ev == null && inject == null) {
-            out("ERR tidak ada cara untuk mengirim tombol");
+            out("ERR no way to send keys");
             return;
         }
         useEv = ev != null;
@@ -118,7 +118,7 @@ public final class RootHelper {
         System.out.flush();
     }
 
-    /** Cara A: pakai id keyboard (fisik / bawaan emulator) supaya game menganggapnya keyboard. */
+    /** Way A: use the id of a keyboard, so the game takes it for one. */
     private static String pickKeyboard() {
         String fallback = "virtual";
         int fallbackId = KeyCharacterMap.VIRTUAL_KEYBOARD;
@@ -137,8 +137,8 @@ public final class RootHelper {
     }
 
     /**
-     * Cara E: cari perangkat keyboard di /proc/bus/input/devices (handler "kbd", paling banyak tombol),
-     * lalu tulis kejadian tombol langsung ke /dev/input/eventN. Android membacanya persis seperti keyboard sungguhan.
+     * Way E: find the keyboard with the most keys in /proc/bus/input/devices (handler "kbd") and write key events straight
+     * into its /dev/input/eventN. Android reads them exactly like a real keyboard.
      */
     private static void openEvdev() throws Exception {
         String bestPath = null, bestName = null;
@@ -174,7 +174,7 @@ public final class RootHelper {
                 else if (line.startsWith("B: KEY=")) keyBits = line.substring(7).trim();
             }
         }
-        if (bestPath == null || bestBits < 30) throw new Exception("perangkat keyboard tidak ditemukan");
+        if (bestPath == null || bestBits < 30) throw new Exception("no keyboard device found");
         ev = new FileOutputStream(bestPath);
         evPath = bestPath;
         evName = bestName.replace(' ', '_');
@@ -191,13 +191,13 @@ public final class RootHelper {
         return n;
     }
 
-    /** Dua kejadian (tombol + SYN) dalam satu buffer yang dipakai ulang. Bagian waktu tetap 0, diisi oleh sistem. */
+    /** Two events (key + SYN) in one reused buffer. The time stays 0, the system fills it in. */
     private static byte[] evBuf;
     private static ByteBuffer evBB;
 
     private static void sendEv(int code, boolean down) throws Exception {
         int lx = Keys.linux(code);
-        if (lx <= 0) throw new Exception("tombol " + code + " tidak punya kode keyboard");
+        if (lx <= 0) throw new Exception("key " + code + " has no keyboard code");
         if (evBuf == null) {
             evBuf = new byte[evSize * 2];
             evBB = ByteBuffer.wrap(evBuf).order(ByteOrder.nativeOrder());
@@ -206,7 +206,7 @@ public final class RootHelper {
         evBB.putShort((short) 1).putShort((short) lx).putInt(down ? 1 : 0); // EV_KEY
         evBB.position(evSize * 2 - 8);
         evBB.putShort((short) 0).putShort((short) 0).putInt(0);            // EV_SYN / SYN_REPORT
-        // satu kali tulis: lebih sedikit panggilan sistem, dan tombol + SYN selalu sampai bersamaan
+        // one write, so key and SYN always arrive together
         ev.write(evBuf);
     }
 
@@ -217,7 +217,7 @@ public final class RootHelper {
         inject.invoke(im, e, 0); // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
     }
 
-    /** Baca satu keyboard terus. Tidak memblokir apa pun: thread ini tidur sampai ada tombol. */
+    /** Read one keyboard. This thread sleeps until a key is pressed or released. */
     private static void watch(String path) {
         try (FileInputStream in = new FileInputStream(path)) {
             byte[] b = new byte[evSize * 64];
@@ -225,18 +225,18 @@ public final class RootHelper {
             int n;
             while ((n = in.read(b)) > 0) {
                 for (int i = 0; i + evSize <= n; i += evSize) {
-                    int p = i + evSize - 8; // {jenis, kode, nilai} ada di akhir setiap kejadian
+                    int p = i + evSize - 8; // {type, code, value} are at the end of every event
                     if (bb.getShort(p) == 1 && bb.getInt(p + 4) == 0) lifted(bb.getShort(p + 2) & 0xFFFF, path.equals(evPath));
                 }
             }
         } catch (Throwable e) {
-            out("ERR baca " + path + ": " + e);
+            out("ERR read " + path + ": " + e);
         }
     }
 
     /**
-     * Sebuah tombol dilepas di keyboard. Kalau kita yang melepas, tombol itu sudah tidak ada di held.
-     * same: keyboard yang sama dengan tempat kita menulis, jadi untuk sistem tombol itu sekarang benar-benar lepas.
+     * A key went up on a keyboard. When this program lifted it, it isn't in held anymore.
+     * same: the keyboard this program writes into, so for the system the key is really up now.
      */
     private static synchronized void lifted(int linux, boolean same) {
         for (int code : held.keySet()) {
@@ -247,11 +247,11 @@ public final class RootHelper {
                 } else {
                     if (!same) {
                         ownUpAt = SystemClock.uptimeMillis();
-                        sendEv(code, false); // di keyboard kita masih tertekan: tekan lagi saja tidak terlihat
+                        sendEv(code, false); // still down on our keyboard, so pressing alone would change nothing
                     }
-                    sendEv(code, true); // kalau ternyata masih tertekan, sistem mengabaikannya
+                    sendEv(code, true); // ignored by the system when it is still down
                 }
-                // lepasan kita sendiri yang baru terbaca sekarang bukan darimu
+                // our own lift that is only read now isn't yours
                 if (!same || SystemClock.uptimeMillis() - ownUpAt > 50) out("AGAIN " + code);
             } catch (Throwable e) {
                 out("ERR " + e);

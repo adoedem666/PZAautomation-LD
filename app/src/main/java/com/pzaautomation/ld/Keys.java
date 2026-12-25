@@ -2,11 +2,11 @@ package com.pzaautomation.ld;
 
 import android.view.KeyEvent;
 
-/** Tombol keyboard yang bisa dipilih, dengan nama pendek untuk ditampilkan. */
+/** The keys that can be chosen, with short names. */
 public final class Keys {
     private Keys() { }
 
-    /** Baris-baris pemilih tombol (seperti keyboard). */
+    /** The rows of the key chooser (like a keyboard). */
     public static final int[][] ROWS = {
             { KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_5,
                     KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_0 },
@@ -22,7 +22,7 @@ public final class Keys {
                     KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_DEL },
     };
 
-    /** Kode tombol Linux (scan code) untuk tombol Android, dipakai saat menulis langsung ke perangkat keyboard. */
+    /** The Linux key code of an Android key, for writing straight into the keyboard device. */
     public static int linux(int code) {
         switch (code) {
             case KeyEvent.KEYCODE_1: return 2;

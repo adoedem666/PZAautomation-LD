@@ -5,7 +5,7 @@ import android.content.Context;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 
-/** Mencatat error / crash supaya bisa disalin dari aplikasi dan dikirim untuk diperbaiki. */
+/** Keeps errors and crashes, so they can be copied from the app and sent along. */
 public final class CrashLog {
     private CrashLog() { }
 
@@ -31,12 +31,12 @@ public final class CrashLog {
         });
     }
 
-    /** Waktu terakhir error dari tiap tempat dicatat. */
+    /** When an error from each place was last saved. */
     private static final java.util.Map<String, Long> lastNote = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long NOTE_EVERY_MS = 10_000;
 
     public static void note(Context c, String where, Throwable e) {
-        // error yang sama berulang (misalnya tiap 300 ms) tidak menulis ulang file pengaturan terus-menerus
+        // the same error again and again must not rewrite the settings file all the time
         long now = android.os.SystemClock.uptimeMillis();
         Long prev = lastNote.get(where);
         if (prev != null && now - prev < NOTE_EVERY_MS) return;

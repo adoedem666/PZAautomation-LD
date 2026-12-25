@@ -7,8 +7,8 @@ import android.os.Bundle;
 import android.widget.Toast;
 
 /**
- * Layar transparan: menyalakan root (sekali), meminta rekam layar (dengan root tidak ada dialog),
- * lalu memulai layanan dan panel. EXTRA_START_ENTER = langsung nyalakan Auto Enter Bunker.
+ * Invisible screen: starts root (once), asks for screen capture (with root there is no question), then starts the service and
+ * the panel. EXTRA_START_ENTER = turn Enter on right away.
  */
 public class LaunchActivity extends Activity {
 
@@ -24,9 +24,9 @@ public class LaunchActivity extends Activity {
             finish();
             return;
         }
-        if (!Root.ok()) Toast.makeText(this, "Menyiapkan root...", Toast.LENGTH_SHORT).show();
+        if (!Root.ok()) Toast.makeText(this, "Starting root...", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
-            Root.start(this); // memberi izin rekam layar lewat appops supaya tidak ada dialog
+            Root.start(this); // also allows screen capture, so Android doesn't ask
             runOnUiThread(this::requestCapture);
         }).start();
     }
@@ -42,7 +42,7 @@ public class LaunchActivity extends Activity {
             MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
             startActivityForResult(mpm.createScreenCaptureIntent(), REQ);
         } catch (Exception e) {
-            Toast.makeText(this, "Tidak bisa meminta rekam layar: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Screen capture can't be started: " + e.getMessage(), Toast.LENGTH_LONG).show();
             startForegroundService(base());
             finish();
         }
@@ -57,7 +57,7 @@ public class LaunchActivity extends Activity {
                 i.putExtra(MainService.EXTRA_CODE, resultCode);
                 i.putExtra(MainService.EXTRA_DATA, data);
             } else {
-                Toast.makeText(this, "Rekam layar ditolak: Walk / Hold / Tap tetap bisa, Auto Enter Bunker tidak.",
+                Toast.makeText(this, "Screen capture was not allowed. Walk, Hold and Tap work, Enter doesn't.",
                         Toast.LENGTH_LONG).show();
             }
             startForegroundService(i);

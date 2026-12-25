@@ -7,10 +7,10 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.View;
 
-/** Ikon kecil yang digambar sendiri (bukan huruf), supaya selalu pas di tengah tombolnya. */
+/** Small icons drawn in code (not letters), so they are always in the middle of their button. */
 public class GlyphView extends View {
 
-    /** OPEN = panah ke bawah: buka panel (dulu ikon panah diagonal ⤢). */
+    /** OPEN = arrow down: opens the panel. */
     public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3;
 
     private final int kind, sizePx;
@@ -35,13 +35,13 @@ public class GlyphView extends View {
         setClickable(true);
     }
 
-    /** Latar bulat penuh (lingkaran) alih-alih kotak bersudut bulat. */
+    /** A circle behind it instead of a rounded square. */
     public void setRound(boolean r) {
         round = r;
         invalidate();
     }
 
-    /** Ganti warna latar (misalnya ✕ jadi merah terang saat menunggu ketukan kedua). */
+    /** Change the background (the ✕ turns bright red while it waits for the second tap). */
     public void setBgColor(int color) {
         bg.setColor(color);
         invalidate();
@@ -72,7 +72,7 @@ public class GlyphView extends View {
                 c.drawLine(w * 0.66f, h * 0.34f, w * 0.34f, h * 0.66f, fg);
                 break;
             case OPEN:
-                // panah ke bawah (chevron), sedikit di atas tengah supaya terlihat seimbang di dalam lingkaran
+                // a little above the middle, which looks centred inside a circle
                 path.reset();
                 path.moveTo(w * 0.34f, h * 0.43f);
                 path.lineTo(w * 0.5f, h * 0.59f);

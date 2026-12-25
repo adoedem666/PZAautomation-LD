@@ -9,17 +9,20 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Menekan tombol keyboard lewat root helper:
- * - Walk dan Auto hold: tombol ditekan terus (dilepas saat dimatikan, atau di dalam bunker kalau diatur begitu),
- * - Auto tap: tombol diketuk terus setiap N ms (satu per satu atau bersamaan),
- * - Auto Enter Bunker: pressEnter() dipanggil saat tombol Enter Bunker terlihat.
+ * Presses keys through the root helper:
+ * - Walk and Hold: the keys stay down until they are turned off,
+ * - Tap: the keys are tapped every N ms (one by one or all together),
+ * - Enter: pressEnter() is called when the Enter Bunker button shows.
  */
 public final class KeyEngine {
+
+    /** How a status starts when it works (the panel shows it green then). */
+    static final String WORKS_HOLD = "Holding ", WORKS_TAP = "Tapping ";
 
     private final Context ctx;
     private volatile boolean running = false;
     private Thread holdThread, tapThread;
-    /** Tombol yang sedang ditahan oleh Walk / Auto hold. */
+    /** The keys that Walk and Hold keep down. */
     private final Set<Integer> held = new HashSet<>();
 
     public KeyEngine(Context c) {
@@ -56,42 +59,39 @@ public final class KeyEngine {
         return sb.toString();
     }
 
-    // ------------------------------------------------------------------ Walk + Auto hold
+    // ------------------------------------------------------------------ Walk and Hold
 
     private void holdLoop() {
         while (running) {
             try {
                 Root.ensure(ctx);
                 SharedPreferences sp = Prefs.get(ctx);
-                boolean allowed = sp.getBoolean(Prefs.KEEP_INSIDE, true) || !State.inside;
                 boolean root = Root.ok();
                 Set<Integer> want = new HashSet<>();
 
                 if (State.walkOn) {
                     List<Integer> k = Prefs.keys(sp, Prefs.WALK_KEYS);
-                    if (k.isEmpty()) State.walkStatus = "belum ada tombol";
-                    else if (!root) State.walkStatus = "root belum siap";
-                    else if (!allowed) State.walkStatus = "dilepas (di dalam bunker)";
+                    if (k.isEmpty()) State.walkStatus = "No key yet";
+                    else if (!root) State.walkStatus = "Root isn't ready";
                     else {
                         want.addAll(k);
-                        State.walkStatus = "menahan " + names(k);
+                        State.walkStatus = WORKS_HOLD + names(k);
                     }
                 }
                 if (State.holdOn) {
                     List<Integer> k = Prefs.keys(sp, Prefs.HOLD_KEYS);
-                    if (k.isEmpty()) State.holdStatus = "belum ada tombol";
-                    else if (!root) State.holdStatus = "root belum siap";
-                    else if (!allowed) State.holdStatus = "dilepas (di dalam bunker)";
+                    if (k.isEmpty()) State.holdStatus = "No key yet";
+                    else if (!root) State.holdStatus = "Root isn't ready";
                     else {
                         want.addAll(k);
-                        State.holdStatus = "menahan " + names(k);
+                        State.holdStatus = WORKS_HOLD + names(k);
                     }
                 }
 
                 boolean busy;
                 synchronized (held) {
                     if (!root) {
-                        held.clear(); // helper mati = semua tombol sudah lepas
+                        held.clear(); // the helper stopped, so every key is up already
                     } else {
                         for (int k : new ArrayList<>(held)) {
                             if (!want.contains(k) && Root.up(k)) held.remove(k);
@@ -102,18 +102,18 @@ public final class KeyEngine {
                     }
                     busy = !held.isEmpty();
                 }
-                // cepat bereaksi saat dipakai; saat semua mati tidur lebih lama, nyala / mati membangunkan langsung
+                // (turning something on or off wakes this at once)
                 State.pause(busy || State.walkOn || State.holdOn ? 50 : 500);
             } catch (InterruptedException e) {
                 break;
             } catch (Throwable e) {
-                CrashLog.note(ctx, "tahan tombol", e);
+                CrashLog.note(ctx, "hold keys", e);
                 try { Thread.sleep(300); } catch (InterruptedException ie) { break; }
             }
         }
     }
 
-    /** Lepas setelah ketukan. Tidak dilepas kalau Walk / Auto hold mulai menahannya selama ketukan itu. */
+    /** Lift a key after a tap, but not when Walk or Hold started holding it during that tap. */
     private boolean release(int k) {
         synchronized (held) {
             return held.contains(k) ? Root.ok() : Root.up(k);
@@ -126,7 +126,7 @@ public final class KeyEngine {
         }
     }
 
-    // ------------------------------------------------------------------ Auto tap
+    // ------------------------------------------------------------------ Tap
 
     private void tapLoop() {
         int next = 0;
@@ -134,7 +134,7 @@ public final class KeyEngine {
             try {
                 if (!State.tapOn) {
                     next = 0;
-                    State.pause(500); // dibangunkan langsung saat Auto tap dinyalakan
+                    State.pause(500); // turning Tap on wakes this at once
                     continue;
                 }
                 long start = State.now();
@@ -143,26 +143,26 @@ public final class KeyEngine {
                 int every = Math.max(10, sp.getInt(Prefs.AT_EVERY, Prefs.D_AT_EVERY));
                 int press = Math.max(1, sp.getInt(Prefs.AT_PRESS, Prefs.D_AT_PRESS));
                 if (keys.isEmpty()) {
-                    State.tapStatus = "belum ada tombol";
+                    State.tapStatus = "No key yet";
                     Thread.sleep(300);
                     continue;
                 }
                 if (!Root.ok()) {
-                    State.tapStatus = "root belum siap";
+                    State.tapStatus = "Root isn't ready";
                     Thread.sleep(300);
                     continue;
                 }
                 List<Integer> now = new ArrayList<>();
                 if (sp.getBoolean(Prefs.AT_ALL, false)) {
                     now.addAll(keys);
-                    State.tapStatus = "mengetuk " + names(keys) + " bersamaan";
+                    State.tapStatus = WORKS_TAP + names(keys) + (keys.size() > 1 ? " together" : "");
                 } else {
                     if (next >= keys.size()) next = 0;
                     now.add(keys.get(next));
-                    State.tapStatus = "mengetuk " + Keys.name(keys.get(next)) + (keys.size() > 1 ? " (bergantian)" : "");
+                    State.tapStatus = WORKS_TAP + names(keys) + (keys.size() > 1 ? " one by one" : "");
                     next++;
                 }
-                now.removeIf(this::isHeld); // tombol yang sedang ditahan tidak diketuk
+                now.removeIf(this::isHeld); // a key that is held isn't tapped
                 boolean ok = true;
                 for (int k : now) ok &= Root.down(k);
                 Thread.sleep(press);
@@ -173,19 +173,19 @@ public final class KeyEngine {
             } catch (InterruptedException e) {
                 break;
             } catch (Throwable e) {
-                CrashLog.note(ctx, "auto tap", e);
+                CrashLog.note(ctx, "tap keys", e);
                 try { Thread.sleep(300); } catch (InterruptedException ie) { break; }
             }
         }
     }
 
-    // ------------------------------------------------------------------ Auto Enter Bunker
+    // ------------------------------------------------------------------ Enter
 
-    /** Tekan tombol Enter Bunker sekali (memblokir selama pressMs). */
+    /** Press the Enter Bunker key once (returns after pressMs). */
     public boolean pressEnter(int code, int pressMs) throws InterruptedException {
         if (!Root.ok()) return false;
         if (isHeld(code)) {
-            State.log("Tombol " + Keys.name(code) + " sedang ditahan Walk / Auto hold, tidak bisa ditekan untuk Enter");
+            State.log(Keys.name(code) + " is held by Walk or Hold, so Enter can't press it");
             return false;
         }
         if (!Root.down(code)) return false;
@@ -196,10 +196,10 @@ public final class KeyEngine {
         return ok;
     }
 
-    /** Waktu (State.now) tombol Enter terakhir turun / dilepas: untuk catatan waktu di log. */
+    /** When the Enter key last went down and up (State.now), for the log. */
     public volatile long lastDownAt, lastUpAt;
 
-    /** Tekan sekali untuk "Tes tombol". */
+    /** Press once, for "Test the Enter key". */
     public void testKey(int code) {
         new Thread(() -> {
             try {
@@ -207,7 +207,7 @@ public final class KeyEngine {
                 if (Root.down(code)) {
                     Thread.sleep(100);
                     Root.up(code);
-                    State.log("Tes tombol " + Keys.name(code) + " ditekan");
+                    State.log("Test: pressed " + Keys.name(code));
                 }
             } catch (InterruptedException ignored) { }
         }).start();

@@ -8,7 +8,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-/** Status bersama antara layar aplikasi, panel melayang, dan layanan latar belakang. */
+/** What is on and what is going on, shared by the app, the panel and the service. */
 public final class State {
     private State() { }
 
@@ -16,32 +16,31 @@ public final class State {
 
     public static volatile String enterStatus = "", walkStatus = "", holdStatus = "", tapStatus = "";
     public static volatile int enterPresses = 0, tapCount = 0;
+    /** Enter is on but can't work: E isn't placed for this screen size, or it never sees its colour go away. */
+    public static volatile boolean enterTrouble = false;
 
-    /** Root helper berjalan dan siap menekan tombol. */
+    /** The root helper runs and can press keys. */
     public static volatile boolean helperOk = false;
     public static volatile String helperInfo = "";
-    /** Rekam layar aktif. */
+    /** The screen is being copied. */
     public static volatile boolean capturing = false;
-    /** Tombol merah Exit Bunker terlihat di kotak (= di dalam bunker). */
-    public static volatile boolean inside = false;
-    public static volatile int greenPct = 0, redPct = 0;
-    public static volatile int matchEnter = -1, matchRevive = -1;
-    public static volatile boolean isEnter = false;
-    public static volatile android.graphics.Bitmap boxPreview = null;
-    /** Layar aplikasi terbuka: baru buat gambar pratinjau kotak kalau ada yang melihat. */
+    /** How much of the spot under E has the picked colour (percent). */
+    public static volatile int spotPct = 0;
+    /** The spot and what is around it, only made while the app is open. */
+    public static volatile android.graphics.Bitmap spotPreview = null;
     public static volatile boolean previewWanted = false;
 
-    // ------------------------------------------------------------------ bangunkan thread
+    // ------------------------------------------------------------------ waking threads
     private static final Object WAKE = new Object();
 
-    /** Bangunkan thread yang sedang menunggu di pause(): fitur dinyalakan / dimatikan, contoh diminta, dsb. */
+    /** Wake the threads that wait in pause(): something was turned on or off, a colour is wanted, and so on. */
     public static void wake() {
         synchronized (WAKE) {
             WAKE.notifyAll();
         }
     }
 
-    /** Tunggu paling lama ms, atau sampai wake() dipanggil (supaya nyala / mati langsung terasa). */
+    /** Wait at most ms, or until wake() (so turning something on or off works at once). */
     public static void pause(long ms) throws InterruptedException {
         if (ms <= 0) return;
         synchronized (WAKE) {
@@ -53,8 +52,9 @@ public final class State {
         if (enterOn == on) return;
         enterOn = on;
         enterStatus = "";
+        enterTrouble = false;
         if (on) enterPresses = 0;
-        log("Auto Enter Bunker " + (on ? "nyala" : "mati"));
+        log("Enter " + (on ? "on" : "off"));
         wake();
     }
 
@@ -62,7 +62,7 @@ public final class State {
         if (walkOn == on) return;
         walkOn = on;
         walkStatus = "";
-        log("Walk " + (on ? "nyala" : "mati"));
+        log("Walk " + (on ? "on" : "off"));
         wake();
     }
 
@@ -70,7 +70,7 @@ public final class State {
         if (holdOn == on) return;
         holdOn = on;
         holdStatus = "";
-        log("Auto hold " + (on ? "nyala" : "mati"));
+        log("Hold " + (on ? "on" : "off"));
         wake();
     }
 
@@ -79,7 +79,7 @@ public final class State {
         tapOn = on;
         tapStatus = "";
         if (on) tapCount = 0;
-        log("Auto tap " + (on ? "nyala" : "mati"));
+        log("Tap " + (on ? "on" : "off"));
         wake();
     }
 
@@ -93,6 +93,7 @@ public final class State {
     public static long now() { return SystemClock.uptimeMillis(); }
 
     // ------------------------------------------------------------------ catatan
+    static final int LOG_LINES = 300;
     private static final List<String> LOG = new ArrayList<>();
     private static final SimpleDateFormat TF = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
     public static volatile int logVersion = 0;
@@ -100,7 +101,7 @@ public final class State {
     public static void log(String msg) {
         synchronized (LOG) {
             LOG.add(TF.format(new Date()) + "  " + msg);
-            while (LOG.size() > 200) LOG.remove(0);
+            while (LOG.size() > LOG_LINES) LOG.remove(0);
             logVersion++;
         }
     }
