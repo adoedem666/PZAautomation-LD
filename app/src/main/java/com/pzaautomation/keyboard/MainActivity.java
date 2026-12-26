@@ -1,16 +1,19 @@
-package com.pzaautomation.ld;
+package com.pzaautomation.keyboard;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,6 +21,7 @@ import android.provider.Settings;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -40,12 +44,16 @@ public class MainActivity extends Activity {
     private SharedPreferences sp;
     private final Handler h = new Handler(Looper.getMainLooper());
 
-    private TextView crashWarn, stRoot, stOverlay, stSpot, statusText, keysText, spotInfo, logText, errText;
-    private TextView btnRoot, btnOverlay;
+    private TextView crashWarn, stShizuku, shizukuHint, stTest, stOverlay, overlayHint, stNotif, stSpot, statusText, keysText,
+            spotInfo, logText, errText;
+    private TextView btnShizuku, btnTest, btnOverlay, btnAppInfo, btnNotif;
     private ImageView spotImage;
     private Bitmap shownBitmap;
     private int shownLogVersion = -1;
-    private volatile boolean rootBusy = false;
+    /** The key test: the key that should arrive here, 0 = no test is running. */
+    private volatile int testing = 0;
+    private String testResult = "";
+    private boolean testOk = false;
     /** The values and switches on this screen. Updated in refresh(), because the panel can change them too. */
     private final List<Object[]> steppers = new ArrayList<>(), toggles = new ArrayList<>();
 
@@ -73,11 +81,11 @@ public class MainActivity extends Activity {
         setContentView(scroll);
 
         LinearLayout top = row(root);
-        TextView title = text(top, "PZAautomation LD", 22, TXT, true);
+        TextView title = text(top, "PZAautomationKeyboard", 22, TXT, true);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         text(top, "v" + versionName(), 12, MUTED, false);
-        text(root, "For LDPlayer 9 with root. It presses keyboard keys inside LDPlayer, so your PC keyboard and mouse stay "
-                + "free.", 12, MUTED, false).setPadding(0, dp(4), 0, 0);
+        text(root, "Presses keyboard keys in Roblox on your phone, without touching the screen. No root needed.", 12, MUTED,
+                false).setPadding(0, dp(4), 0, 0);
 
         crashWarn = text(root, "", 13, RED_T, true);
         crashWarn.setPadding(0, dp(8), 0, 0);
@@ -86,28 +94,45 @@ public class MainActivity extends Activity {
         // ---------------------------------------------------------- setup
         LinearLayout setup = card(root, 12);
         text(setup, "Setup", 16, TXT, true);
-        stRoot = text(setup, "", 13, SEC, false);
-        stRoot.setPadding(0, dp(8), 0, 0);
-        btnRoot = chip("Turn on root", BTN, v -> startRoot());
-        setup.addView(btnRoot, fillLp(6));
-        text(setup, "No root yet? LDPlayer: Settings > Other settings > Root permission: On, then restart LDPlayer.",
-                11, MUTED, false).setPadding(0, dp(4), 0, 0);
+        stShizuku = text(setup, "", 13, SEC, false);
+        stShizuku.setPadding(0, dp(8), 0, 0);
+        shizukuHint = text(setup, "", 12, MUTED, false);
+        shizukuHint.setPadding(0, dp(4), 0, 0);
+        btnShizuku = chip("", BTN, v -> shizukuStep());
+        setup.addView(btnShizuku, fillLp(6));
+        stTest = text(setup, "", 13, SEC, false);
+        stTest.setPadding(0, dp(12), 0, 0);
+        btnTest = chip("Test the keyboard", BTN, v -> testKeyboard());
+        setup.addView(btnTest, fillLp(6));
+
         stOverlay = text(setup, "", 13, SEC, false);
-        stOverlay.setPadding(0, dp(10), 0, 0);
-        btnOverlay = chip("Allow display over other apps", BTN, v -> {
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
-            } catch (Exception e) {
-                toast("Open Settings > Apps > PZAautomation LD > Display over other apps.");
-            }
-        });
+        stOverlay.setPadding(0, dp(12), 0, 0);
+        btnOverlay = chip("Allow display over other apps", BTN, v -> open(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                "Open Settings > Apps > PZAautomationKeyboard > Display over other apps."));
         setup.addView(btnOverlay, fillLp(6));
+        overlayHint = text(setup, "Is the switch grey? Android blocks it for apps installed from an APK. Open App info, tap the "
+                + "\u22EE menu (top right), choose \"Allow restricted settings\", then try again.", 12, MUTED, false);
+        overlayHint.setPadding(0, dp(8), 0, 0);
+        btnAppInfo = chip("Open App info", BTN, v -> open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                "Open Settings > Apps > PZAautomationKeyboard."));
+        setup.addView(btnAppInfo, fillLp(6));
+
+        stNotif = text(setup, "", 13, SEC, false);
+        stNotif.setPadding(0, dp(12), 0, 0);
+        btnNotif = chip("Allow notifications", BTN, v -> {
+            if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1);
+        });
+        setup.addView(btnNotif, fillLp(6));
         stSpot = text(setup, "", 13, SEC, false);
-        stSpot.setPadding(0, dp(10), 0, 0);
+        stSpot.setPadding(0, dp(12), 0, 0);
 
         // ---------------------------------------------------------- start and stop
-        TextView start = chip("Start (show the panel over the game)", GREEN, v -> {
-            startActivity(new Intent(this, LaunchActivity.class));
+        TextView start = chip("Show the panel over the game", GREEN, v -> {
+            if (!Settings.canDrawOverlays(this)) {
+                toast("First allow \"Display over other apps\" (Setup).");
+                return;
+            }
+            startForegroundService(new Intent(this, MainService.class));
             moveTaskToBack(true);
         });
         start.setTextSize(16);
@@ -128,24 +153,14 @@ public class MainActivity extends Activity {
         keysText.setPadding(0, dp(8), 0, 0);
         text(st, "Choose the keys on the panel: tap a key on a card to change or remove it, [+] to add one.",
                 11, MUTED, false).setPadding(0, dp(4), 0, 0);
-        toggle(st, "Press keys like a real keyboard", "Leave this on. Turn it off only if the game doesn't react to the keys "
-                + "at all: then they are sent through Android instead.", Prefs.KEY_DIRECT, true);
-        root.addView(chip("Test the Enter key (press it once)", BTN, v -> {
-            MainService s = MainService.instance;
-            int code = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
-            if (s == null) toast("Tap Start first.");
-            else {
-                s.testKey(code);
-                toast("Pressed " + Keys.name(code) + ".");
-            }
-        }), fillLp(8));
-
         // ---------------------------------------------------------- Enter
         LinearLayout ent = card(root, 14);
         text(ent, "Enter", 16, TXT, true);
         text(ent, "Watches one small spot on the Enter Bunker button (E). When it shows your color, it waits a moment and presses "
                 + "the key once. When the color is gone and comes back, it is a new bunker.", 12, MUTED, false)
                 .setPadding(0, dp(4), 0, 0);
+        text(ent, "When you turn Enter on, Android asks what to record. Choose \"A single app\", then Roblox.", 12, MUTED, false)
+                .setPadding(0, dp(6), 0, 0);
         stepper(ent, "Wait before key", "The game ignores a key that comes right when the button shows up. If the log says F 2x, "
                 + "go higher. If it always says 1x, try lower: that gets you in sooner.",
                 Prefs.ENTER_WAIT, Prefs.D_ENTER_WAIT, Prefs.ENTER_WAIT_STEPS, " ms");
@@ -154,7 +169,7 @@ public class MainActivity extends Activity {
                 + "bunker never waits for this. Too short can take you out again.",
                 Prefs.ENTER_RETRY, Prefs.D_ENTER_RETRY, Prefs.ENTER_RETRY_STEPS, " ms");
         stepper(ent, "Look at the spot every", "0 = every new picture from the screen (fastest, still light). Go higher only if "
-                + "LDPlayer gets slow.", Prefs.CHECK_MS, Prefs.D_CHECK_MS, Prefs.CHECK_STEPS, " ms");
+                + "the game gets slow.", Prefs.CHECK_MS, Prefs.D_CHECK_MS, Prefs.CHECK_STEPS, " ms");
 
         // ---------------------------------------------------------- what E sees
         LinearLayout chk = card(root, 14);
@@ -173,18 +188,27 @@ public class MainActivity extends Activity {
         // ---------------------------------------------------------- Walk / Hold / Tap
         LinearLayout kc = card(root, 14);
         text(kc, "Walk, Hold, Tap", 16, TXT, true);
-        text(kc, "Walk and Hold keep their keys down, also when you press and release one of them yourself. Tap presses its keys "
-                + "again and again. A key that is held isn't tapped.", 12, MUTED, false).setPadding(0, dp(4), 0, 0);
+        text(kc, "Walk and Hold keep their keys down. Tap presses its keys again and again. A key that is held isn't tapped.\n"
+                + "You can touch the game while they are on. Turn them off before you type in the chat, or the letters end up "
+                + "there.", 12, MUTED, false).setPadding(0, dp(4), 0, 0);
         stepper(kc, "Tap: every", "Time from one tap to the next.", Prefs.AT_EVERY, Prefs.D_AT_EVERY, Prefs.AT_EVERY_STEPS, " ms");
         stepper(kc, "Tap: press length", "How long each tap presses.", Prefs.AT_PRESS, Prefs.D_AT_PRESS, Prefs.AT_PRESS_STEPS, " ms");
         toggle(kc, "Tap: all keys together", "Off = one after another.", Prefs.AT_ALL, false);
+
+        // ---------------------------------------------------------- advanced
+        LinearLayout adv = card(root, 14);
+        text(adv, "Advanced", 16, TXT, true);
+        toggle(adv, "Only press keys in Roblox", "Leave this on. Otherwise the keys also go to other apps, and type letters there.",
+                Prefs.ONLY_GAME, true);
+        toggle(adv, "Virtual keyboard", "Leave this on. Turn it off only if the test above fails or the game doesn't react: "
+                + "then the keys are sent through Android, without a keyboard.", Prefs.KEY_DIRECT, true);
 
         // ---------------------------------------------------------- log
         LinearLayout lg = card(root, 14);
         LinearLayout lh = row(lg);
         TextView lt = text(lh, "Log", 16, TXT, true);
         lt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        lh.addView(chip("Copy", BTN, v -> copy("PZAautomation LD log", "PZAautomation LD " + versionName() + "\n"
+        lh.addView(chip("Copy", BTN, v -> copy("PZAautomationKeyboard log", "PZAautomationKeyboard " + versionName() + "\n"
                 + State.logTail(State.LOG_LINES))), wrapLp(0));
         lh.addView(chip("Clear", BTN, v -> { State.clearLog(); shownLogVersion = -1; }), wrapLp(6));
         logText = text(lg, "", 12, SEC, false);
@@ -195,7 +219,7 @@ public class MainActivity extends Activity {
         errText.setPadding(dp(2), dp(12), dp(2), 0);
         errText.setOnClickListener(v -> {
             String all = sp.getString(CrashLog.LAST_CRASH, "") + "\n" + sp.getString(CrashLog.LAST_ERROR, "");
-            copy("PZAautomation LD error", "PZAautomation LD " + versionName() + "\n" + all.trim());
+            copy("PZAautomationKeyboard error", "PZAautomationKeyboard " + versionName() + "\n" + all.trim());
             CrashLog.clear(this);
         });
     }
@@ -204,6 +228,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         State.previewWanted = true;
+        Helper.connect(this);
         h.post(refresher);
     }
 
@@ -214,15 +239,119 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
-    private void startRoot() {
-        if (rootBusy) return;
-        rootBusy = true;
-        toast("Asking for root. Allow it if LDPlayer asks.");
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (MainService.instance == null) Helper.disconnect(); // nothing is left running when you only looked at this screen
+    }
+
+    private void open(String action, String otherwise) {
+        try {
+            startActivity(new Intent(action, Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            toast(otherwise);
+        }
+    }
+
+    // ------------------------------------------------------------------ setup
+
+    /** The button under the first step: whatever Shizuku still needs. */
+    private void shizukuStep() {
+        int step = Helper.step(this);
+        try {
+            if (step == Helper.NOT_INSTALLED) {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + Helper.SHIZUKU)));
+            } else if (step == Helper.NOT_ALLOWED && Helper.askAllowed()) {
+                return;
+            } else {
+                Intent i = getPackageManager().getLaunchIntentForPackage(Helper.SHIZUKU);
+                if (i == null) toast("Open the Shizuku app.");
+                else startActivity(i);
+            }
+        } catch (Exception e) {
+            toast(step == Helper.NOT_INSTALLED ? "Install \"Shizuku\" from the Play Store." : "Open the Shizuku app.");
+        }
+    }
+
+    private void showShizuku() {
+        int step = Helper.step(this);
+        String hint = "", btn = "";
+        switch (step) {
+            case Helper.NOT_INSTALLED:
+                step(stShizuku, false, "", "Install Shizuku (free). It lets this app plug in a virtual keyboard");
+                btn = "Get Shizuku";
+                break;
+            case Helper.NOT_RUNNING:
+                step(stShizuku, false, "", "Shizuku isn't started");
+                hint = "In Shizuku: \"Start via Wireless debugging\" > Pairing (only the first time), then Start. You have to start it "
+                        + "again each time the phone was restarted.";
+                btn = "Open Shizuku";
+                break;
+            case Helper.NOT_ALLOWED:
+                step(stShizuku, false, "", "Shizuku is running, but this app isn't allowed yet");
+                btn = "Allow in Shizuku";
+                break;
+            case Helper.STARTING:
+                step(stShizuku, false, "", "Starting the helper...");
+                break;
+            default:
+                step(stShizuku, true, "Shizuku is ready", "");
+                break;
+        }
+        shizukuHint.setText(hint);
+        shizukuHint.setVisibility(hint.isEmpty() ? View.GONE : View.VISIBLE);
+        btnShizuku.setText(btn);
+        btnShizuku.setVisibility(btn.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean ready = step == Helper.READY;
+        btnTest.setVisibility(ready ? View.VISIBLE : View.GONE);
+        stTest.setVisibility(ready ? View.VISIBLE : View.GONE);
+        if (ready) {
+            step(stTest, testOk, testResult, testResult.isEmpty() ? "Test if your phone accepts the virtual keyboard" : testResult);
+        }
+    }
+
+    /** Plug the keyboard in and press the Enter key once. This screen gets it, like the game would. */
+    private void testKeyboard() {
+        if (testing != 0) return;
+        final int code = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
+        testing = code;
+        testOk = false;
+        testResult = "Testing...";
+        refresh();
         new Thread(() -> {
-            boolean ok = Root.start(this);
-            rootBusy = false;
-            runOnUiThread(() -> toast(ok ? "Root is on." : "Root isn't available. Turn it on in LDPlayer's settings, then try again."));
-        }).start();
+            boolean sent = false;
+            try {
+                sent = Helper.plug();
+                Thread.sleep(500); // this screen may be drawn again for the new keyboard
+                sent = sent && Helper.down(code);
+                Thread.sleep(100);
+                Helper.up(code);
+                Thread.sleep(700);
+            } catch (InterruptedException ignored) { }
+            final boolean ok = sent;
+            runOnUiThread(() -> {
+                if (testing != 0) { // it didn't arrive
+                    testing = 0;
+                    testResult = ok ? "The test key was pressed, but it didn't arrive. Try again, or turn \"Virtual keyboard\" off "
+                            + "under Advanced" : "The keyboard can't be used. The log says why";
+                    State.log("Test: " + testResult);
+                }
+                refresh();
+            });
+            if (!State.anyOn()) Helper.unplug();
+        }, "key-test").start();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int t = testing;
+        if (t == 0 || e.getKeyCode() != t) return super.dispatchKeyEvent(e);
+        testing = 0;
+        testOk = true;
+        testResult = "The keyboard works: " + Keys.name(t) + " arrived";
+        State.log("Test: " + Keys.name(t) + " arrived from \"" + (e.getDevice() == null ? "?" : e.getDevice().getName()) + "\"");
+        refresh();
+        return true;
     }
 
     private static String keyNames(List<Integer> keys) {
@@ -245,12 +374,17 @@ public class MainActivity extends Activity {
         crashWarn.setVisibility(crashAt > 0 ? View.VISIBLE : View.GONE);
         if (crashAt > 0) crashWarn.setText("The app crashed before. Tap the error text at the bottom to copy it.");
 
-        step(stRoot, State.helperOk, "Root is on: " + State.helperInfo,
-                "Root: " + (State.helperInfo.isEmpty() ? "not started" : State.helperInfo));
-        btnRoot.setVisibility(State.helperOk ? View.GONE : View.VISIBLE);
+        showShizuku();
         boolean overlay = Settings.canDrawOverlays(this);
-        step(stOverlay, overlay, "Can be shown over the game", "Not allowed to show over the game yet (root usually allows it by itself)");
+        step(stOverlay, overlay, "The panel can be shown over the game", "Allow this app to show its panel over the game");
         btnOverlay.setVisibility(overlay ? View.GONE : View.VISIBLE);
+        int restricted = !overlay && Build.VERSION.SDK_INT >= 33 ? View.VISIBLE : View.GONE;
+        overlayHint.setVisibility(restricted);
+        btnAppInfo.setVisibility(restricted);
+        boolean notif = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        step(stNotif, notif, "Notifications are allowed", "Notifications (optional): shows a button that stops everything");
+        btnNotif.setVisibility(notif ? View.GONE : View.VISIBLE);
         int[] spot = Prefs.enterSpot(sp);
         Point real = new Point();
         getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(real);
@@ -259,7 +393,7 @@ public class MainActivity extends Activity {
         boolean fits = spot != null && Math.max(sw, sh) == Math.max(real.x, real.y) && Math.min(sw, sh) == Math.min(real.x, real.y);
         step(stSpot, fits, "E is placed. It looks for " + MainService.hex(Prefs.enterColor(sp)),
                 spot == null ? "E isn't placed yet. On the panel: Place E / color, then drag E onto Enter Bunker"
-                        : "Place E again (on the panel): LDPlayer's resolution has changed");
+                        : "Place E again (on the panel): the screen size has changed");
         syncControls();
 
         String[] names = MainService.NAMES;
@@ -453,7 +587,8 @@ public class MainActivity extends Activity {
             if (sp.getBoolean(key, def) == on) return; // only updated, not flipped by you
             sp.edit().putBoolean(key, on).apply();
             State.log(name + ": " + (on ? "on" : "off"));
-            if (Prefs.KEY_DIRECT.equals(key)) new Thread(() -> Root.setMode(on)).start();
+            if (Prefs.KEY_DIRECT.equals(key)) new Thread(Helper::unplug).start(); // plugged in again the new way when needed
+            State.wake();
         });
         r.addView(sw, wrapLp(8));
         toggles.add(new Object[] { sw, key, def });

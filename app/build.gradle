@@ -3,15 +3,15 @@ plugins {
 }
 
 android {
-    namespace 'com.pzaautomation.ld'
+    namespace 'com.pzaautomation.keyboard'
     compileSdk 35
 
     defaultConfig {
-        applicationId "com.pzaautomation.ld"
-        minSdk 26
+        applicationId "com.pzaautomation.keyboard"
+        minSdk 30
         targetSdk 34
-        versionCode 13
-        versionName "1.3.8"
+        versionCode 1
+        versionName "1.0"
     }
 
     // Every APK is signed with the SAME key, so it installs over an older version and keeps the settings.
@@ -29,7 +29,7 @@ android {
             signingConfig signingConfigs.debug
         }
         // The APK people install: a release build (not debuggable, so Android runs it faster).
-        // If minifyEnabled is ever turned on: RootHelper.main is only called by name (app_process), proguard-rules.pro keeps it.
+        // If minifyEnabled is ever turned on: Shizuku starts KeyService by its name, proguard-rules.pro keeps it.
         release {
             signingConfig signingConfigs.debug
             minifyEnabled false
@@ -37,8 +37,19 @@ android {
         }
     }
 
+    lint {
+        // a style check should not stop the APK from being built
+        checkReleaseBuilds false
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    // starts the helper that may plug in a virtual keyboard (KeyService)
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
 }

@@ -1,4 +1,4 @@
-package com.pzaautomation.ld;
+package com.pzaautomation.keyboard;
 
 import android.app.PendingIntent;
 import android.content.Intent;

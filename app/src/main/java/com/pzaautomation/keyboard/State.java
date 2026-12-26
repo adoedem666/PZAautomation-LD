@@ -1,4 +1,4 @@
-package com.pzaautomation.ld;
+package com.pzaautomation.keyboard;
 
 import android.os.SystemClock;
 
@@ -19,9 +19,8 @@ public final class State {
     /** Enter is on but can't work: E isn't placed for this screen size, or it never sees its colour go away. */
     public static volatile boolean enterTrouble = false;
 
-    /** The root helper runs and can press keys. */
+    /** The helper runs (see Helper). */
     public static volatile boolean helperOk = false;
-    public static volatile String helperInfo = "";
     /** The screen is being copied. */
     public static volatile boolean capturing = false;
     /** How much of the spot under E has the picked colour (percent). */
@@ -30,21 +29,38 @@ public final class State {
     public static volatile android.graphics.Bitmap spotPreview = null;
     public static volatile boolean previewWanted = false;
 
-    // ------------------------------------------------------------------ waking threads
-    private static final Object WAKE = new Object();
+    /** Roblox gets the keys right now. false = another app or window is in front, so nothing is pressed. */
+    public static volatile boolean inGame = false;
 
-    /** Wake the threads that wait in pause(): something was turned on or off, a colour is wanted, and so on. */
+    /** Something is on. */
+    public static boolean anyOn() { return enterOn || walkOn || holdOn || tapOn; }
+
+    // ------------------------------------------------------------------ sleeping and waking
+    // Background threads sleep while there is nothing to do and are woken the moment something changes.
+    // Use:  int g = State.wakeGen();  if (nothing to do) { State.idle(g, ms); continue; }
+    // (wakeGen is read BEFORE checking, so a wake() in between is never missed.)
+    private static final Object WAKE = new Object();
+    private static int wakeGen = 0;
+
+    public static int wakeGen() {
+        synchronized (WAKE) {
+            return wakeGen;
+        }
+    }
+
+    /** Something was turned on or off, a color is wanted, and so on. */
     public static void wake() {
         synchronized (WAKE) {
+            wakeGen++;
             WAKE.notifyAll();
         }
     }
 
-    /** Wait at most ms, or until wake() (so turning something on or off works at once). */
-    public static void pause(long ms) throws InterruptedException {
+    /** Sleep until wake() (counted from when gen was read), at most ms. */
+    public static void idle(int gen, long ms) throws InterruptedException {
         if (ms <= 0) return;
         synchronized (WAKE) {
-            WAKE.wait(ms);
+            if (wakeGen == gen) WAKE.wait(ms);
         }
     }
 
@@ -92,7 +108,7 @@ public final class State {
 
     public static long now() { return SystemClock.uptimeMillis(); }
 
-    // ------------------------------------------------------------------ catatan
+    // ------------------------------------------------------------------ log
     static final int LOG_LINES = 300;
     private static final List<String> LOG = new ArrayList<>();
     private static final SimpleDateFormat TF = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);

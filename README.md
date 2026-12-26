@@ -1,27 +1,32 @@
-# PZAautomation LD (LDPlayer 9 + root)
+# PZAautomationKeyboard (phone, no root)
 
-Keyboard version of PZAautomation for **LDPlayer 9 with root**. A small root helper writes the key presses straight into LDPlayer's keyboard device (`/dev/input/eventN`), exactly like a real key press. Your PC keyboard and mouse stay free, and LDPlayer does not need to be the active window. Because everything is keyboard, Roblox stays in its PC layout.
+Presses **keyboard keys** in Roblox on your phone. No finger touches the screen, so no touch can get stuck on a button, and you can touch the game while it runs. It is the LDPlayer version made for normal phones (Android 11 and up), and a separate app: it can be installed next to the touch version PZAautomation.
 
-The touch version for normal phones is the separate PZAautomation app.
+It needs **[Shizuku](https://shizuku.rikka.app/)** (free, no root). Android doesn't let a normal app press keys in another app. Shizuku may start a small helper that can.
 
 | Feature | What it does | Default |
 |---|---|---|
 | **Enter** | Watches one small spot (**E**) on the Enter Bunker button. When it shows your color, it waits a moment and presses the key **once**. When the color is gone and comes back, it is a new bunker. | **F**, wait 150 ms, press 100 ms |
 | **Walk** | Holds 1-4 keys non-stop (W + D = diagonal). | **W** |
-| **Hold** | Holds 1-5 keys non-stop. | pick keys |
+| **Hold** | Holds 1-5 keys non-stop. | **Q** |
 | **Tap** | Taps 1-5 keys again and again, one by one or all together. Keys that Walk or Hold keep down are skipped. | every 200 ms, press 80 ms |
-
-If you press and release a key yourself that Walk or Hold keeps down, it is pressed again at once.
 
 ## Setup
 
-1. LDPlayer: **Settings > Other settings > Root permission: On**, restart LDPlayer.
-2. Install the APK (it installs over an older one and keeps your settings), open **PZAautomation LD**, tap **Turn on root** and allow it. Root also allows screen capture and drawing over other apps, so there are no questions after this.
-3. Tap **Start** and open Roblox. The panel appears.
-4. Panel > **Place E / color**: drag **E** so its little window is on plain green of the Enter Bunker button, not on a letter. Tap **Done**. The green is set already. If Enter doesn't react, tap **Pick color** there while Enter Bunker is showing.
-5. Tap the cards to turn things on.
+1. Install **Shizuku** from the Play Store, open it and choose **Start via Wireless debugging**: Pairing (only the first time), then Start. It has to be started again after every restart of the phone.
+2. Install the APK, open **PZAautomationKeyboard** and tap **Allow in Shizuku**.
+3. Tap **Test the keyboard**. It should say that F arrived. Then your phone accepts the virtual keyboard.
+4. **Allow display over other apps**. If the switch is grey: App info > ⋮ menu > *Allow restricted settings*.
+5. Tap **Show the panel over the game** and open Roblox.
+6. Panel > **Place E / color**: drag **E** so its little window is on plain green of the Enter Bunker button, not on a letter. Tap **Done**. The green is set already. If Enter doesn't react, tap **Pick color** there while Enter Bunker is showing.
+7. Tap the cards to turn things on. The first time you turn Enter on, Android asks what to record: choose **A single app**, then **Roblox**.
 
-Keep the panel off E while playing, or it covers the button.
+## Good to know
+
+- The keyboard is only plugged in while something is on, and unplugged 3 seconds after everything is off. The game may hide its touch buttons while there is a keyboard. They should come back when it is unplugged.
+- Keys only go to Roblox. When you open the notifications or another app, all keys go up within about half a second, and down again when you are back. (Advanced > *Only press keys in Roblox*)
+- Turn Hold, Walk and Tap off before you type in the chat, or their letters end up there.
+- When the app or the helper stops for any reason, Linux removes the keyboard, and that lifts all keys.
 
 ## Panel
 
@@ -33,17 +38,17 @@ Keep the panel off E while playing, or it covers the button.
 
 | Setting | What it does | Default |
 |---|---|---|
-| Enter: wait before key | The game ignores a key that comes right when the button shows up, and then only the second press works. If the log says `F 2x`, go higher. If it always says `F 1x`, try lower: that gets you in sooner. | 150 ms |
+| Enter: wait before key | In LDPlayer the game ignored a key that came right when the button showed up, and then only the second press worked. If the log says `F 2x`, go higher. If it always says `F 1x`, try lower: that gets you in sooner. | 150 ms |
 | Enter: press length | How long the key is pressed | 100 ms |
 | Enter: press again after | Only when the button is still there after the key. A new bunker never waits for this. Too short can take you out again. | 600 ms |
 | Tap: every / press length | Time from one tap to the next, and how long each presses | 200 / 80 ms |
 
-## How Enter works
+## How it works
 
-It looks at a spot of about 10 dp under E in a small copy of the screen (480 px), at every new picture. At least 60 % of the spot must be close to the picked color (red, green and blue each at most 40 away). After the key it waits until the color is gone: two pictures in a row and at least 0.1 s, not counting the first 0.2 s after the press. The log line `Color gone +380 ms after it showed` is the real moment the color disappeared. The screen is only copied while Enter is on, and no picture is saved or sent anywhere.
-
-Up to 1.3.7 Enter counted bright green in a yellow box, or compared it with saved samples. After the update E starts on the left part of that box.
+- `KeyService` runs in a process of its own that Shizuku starts, with the rights of `adb shell`. It makes a virtual USB keyboard with `/dev/uhid`, the way [scrcpy](https://github.com/Genymobile/scrcpy) does it. If a phone doesn't allow that, keys are sent through Android's InputManager instead.
+- `Helper` is the app's side of it, `KeyEngine` decides which keys are down.
+- Enter looks at a spot of about 10 dp under E in a small copy of the screen (480 px), at every new picture. At least 60 % of the spot must be close to the picked color (red, green and blue each at most 40 away). After the key it waits until the color is gone: two pictures in a row and at least 0.1 s, not counting the first 0.2 s after the press. The screen is only copied while Enter is on, and no picture is saved or sent anywhere.
 
 ## Build
 
-GitHub Actions builds the APK on every push (artifact **PZAautomation-LD-apk**), always signed with the same key.
+GitHub Actions builds the APK on every push (artifact **PZAautomationKeyboard-apk**), always signed with the same key.

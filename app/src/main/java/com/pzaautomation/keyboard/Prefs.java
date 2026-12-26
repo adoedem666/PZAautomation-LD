@@ -1,4 +1,4 @@
-package com.pzaautomation.ld;
+package com.pzaautomation.keyboard;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -11,36 +11,8 @@ import java.util.List;
 public final class Prefs {
     private Prefs() { }
 
-    private static final String SCHEMA = "schema";
-    private static volatile boolean migrated = false;
-
     public static SharedPreferences get(Context c) {
-        SharedPreferences sp = c.getApplicationContext().getSharedPreferences("pza_ld", Context.MODE_PRIVATE);
-        if (!migrated) {
-            synchronized (Prefs.class) {
-                if (!migrated) migrate(sp);
-                migrated = true;
-            }
-        }
-        return sp;
-    }
-
-    /** Settings from older versions. */
-    private static void migrate(SharedPreferences sp) {
-        if (sp.getInt(SCHEMA, 0) >= 1) return;
-        SharedPreferences.Editor e = sp.edit().putInt(SCHEMA, 1);
-        // Up to 1.3.7 Enter counted bright green in a yellow box. Now it watches the colour of one small spot (E). E starts
-        // on the left part of the old box: the button is plain green there, further right come its picture and its text.
-        int w = sp.getInt("box_w", 0), h = sp.getInt("box_h", 0);
-        if (w >= 10 && h >= 10 && !sp.contains(ENTER_X)) {
-            e.putInt(ENTER_X, sp.getInt("box_x", 0) + Math.round(w * 0.18f)).putInt(ENTER_Y, sp.getInt("box_y", 0) + h / 2)
-                    .putInt(ENTER_SW, sp.getInt("box_sw", -1)).putInt(ENTER_SH, sp.getInt("box_sh", -1));
-        }
-        for (String old : new String[] { "box_x", "box_y", "box_w", "box_h", "box_mx", "box_my", "box_sw", "box_sh",
-                "ref_enter", "ref_revive", "use_samples", "min_match", "green_pct", "keep_inside", "enter_cooldown" }) {
-            e.remove(old);
-        }
-        e.apply();
+        return c.getApplicationContext().getSharedPreferences("pza_keyboard", Context.MODE_PRIVATE);
     }
 
     // ------------------------------------------------------------------ Enter
@@ -102,7 +74,9 @@ public final class Prefs {
     }
 
     public static List<Integer> keys(SharedPreferences sp, String listKey) {
-        String def = WALK_KEYS.equals(listKey) ? String.valueOf(KeyEvent.KEYCODE_W) : "";
+        // W walks up, Q is the bunker skill
+        String def = WALK_KEYS.equals(listKey) ? String.valueOf(KeyEvent.KEYCODE_W)
+                : HOLD_KEYS.equals(listKey) ? String.valueOf(KeyEvent.KEYCODE_Q) : "";
         String s = sp.getString(listKey, def);
         List<Integer> out = new ArrayList<>();
         if (s == null || s.isEmpty()) return out;
@@ -136,8 +110,10 @@ public final class Prefs {
     /** Tap: all keys at the same time (true) or one after another (false). */
     public static final String AT_ALL = "at_all";
 
-    /** How keys are sent: true = straight into the keyboard device (like a real keyboard), false = through Android. */
+    /** How keys are sent: true = with a virtual keyboard (like a real one), false = through Android. */
     public static final String KEY_DIRECT = "key_direct";
+    /** Only press keys while Roblox is in front. */
+    public static final String ONLY_GAME = "only_game";
 
     // ------------------------------------------------------------------ panel
     public static final String PANEL_X = "panel_x", PANEL_Y = "panel_y";

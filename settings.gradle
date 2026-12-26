@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "PZAautomation-LD"
+rootProject.name = "PZAautomationKeyboard"
 include ':app'

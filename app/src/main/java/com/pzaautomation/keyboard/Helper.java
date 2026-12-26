@@ -1,0 +1,263 @@
+package com.pzaautomation.keyboard;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
+import android.os.Binder;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Parcel;
+
+import rikka.shizuku.Shizuku;
+
+/** The app's side of the helper: starts {@link KeyService} through Shizuku and tells it which keys to press. */
+public final class Helper {
+    private Helper() { }
+
+    static final String SHIZUKU = "moe.shizuku.privileged.api";
+    /** What is still needed. */
+    static final int NOT_INSTALLED = 0, NOT_RUNNING = 1, NOT_ALLOWED = 2, STARTING = 3, READY = 4;
+
+    /** Shizuku starts a helper in about a second. After this long it is tried again. */
+    private static final long START_MS = 35_000;
+
+    private static final Handler main = new Handler(Looper.getMainLooper());
+    private static Context app;
+    private static Shizuku.UserServiceArgs args;
+    /** The helper sees that this is gone when the app dies, and then lifts all keys. */
+    private static final Binder ALIVE = new Binder();
+
+    private static volatile IBinder svc;
+    private static volatile boolean plugged = false;
+    /** The app screen or the service needs the helper. */
+    private static boolean wanted = false;
+    private static long startingSince = 0;
+
+    // ------------------------------------------------------------------ starting and stopping (main thread)
+
+    /** Start the helper as soon as Shizuku runs and allows it, and again if it stops. */
+    static void connect(Context c) {
+        if (app == null) {
+            app = c.getApplicationContext();
+            args = new Shizuku.UserServiceArgs(new ComponentName(app.getPackageName(), KeyService.class.getName()))
+                    .daemon(false).processNameSuffix("keyboard").tag("keyboard").version(KeyService.VERSION);
+            Shizuku.addBinderReceivedListenerSticky(Helper::tryConnect);
+            Shizuku.addBinderDeadListener(Helper::lost);
+            Shizuku.addRequestPermissionResultListener((code, result) -> {
+                if (result == PackageManager.PERMISSION_GRANTED) tryConnect();
+                else State.log("Shizuku: this app was not allowed");
+            });
+        }
+        wanted = true;
+        tryConnect();
+    }
+
+    /** Lift all keys, unplug the keyboard and stop the helper. */
+    static void disconnect() {
+        wanted = false;
+        startingSince = 0;
+        final boolean had = svc != null;
+        new Thread(() -> {
+            unplug();
+            svc = null;
+            State.helperOk = false;
+            if (!had) return;
+            try {
+                Shizuku.unbindUserService(args, conn, true);
+            } catch (Throwable ignored) { } // Shizuku itself is gone, and the helper with it
+            main.postDelayed(Helper::tryConnect, 500); // it was needed again meanwhile
+        }, "helper-stop").start();
+    }
+
+    private static boolean running() {
+        try {
+            return Shizuku.pingBinder() && !Shizuku.isPreV11();
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private static boolean allowed() {
+        try {
+            return Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private static void tryConnect() {
+        if (!wanted || ok() || !running() || !allowed()) return;
+        long now = State.now();
+        if (startingSince != 0 && now - startingSince < START_MS) return;
+        startingSince = now;
+        try {
+            Shizuku.bindUserService(args, conn);
+        } catch (Throwable e) {
+            startingSince = 0;
+            State.log("Shizuku could not start the helper: " + e.getMessage());
+            return;
+        }
+        main.postDelayed(Helper::tryConnect, START_MS + 1000); // in case it never answers
+    }
+
+    private static final ServiceConnection conn = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            startingSince = 0;
+            if (!wanted || binder == null || binder == svc) return;
+            Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(KeyService.DESCRIPTOR);
+                data.writeStrongBinder(ALIVE);
+                binder.transact(KeyService.HELLO, data, reply, 0);
+                reply.readException();
+                reply.readInt();
+                String uid = reply.readString();
+                svc = binder;
+                plugged = false;
+                State.helperOk = true;
+                State.log("The helper is ready (" + ("0".equals(uid) ? "root" : "adb shell") + ")");
+                State.wake();
+            } catch (Throwable e) {
+                State.log("The helper doesn't answer: " + e);
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            lost();
+        }
+    };
+
+    /** The helper is gone, and Linux has lifted all its keys. */
+    private static void lost() {
+        boolean had = svc != null;
+        svc = null;
+        plugged = false;
+        startingSince = 0;
+        State.helperOk = false;
+        State.wake();
+        if (!wanted || !had) return;
+        State.log(running() ? "The helper stopped, starting it again" : "Shizuku stopped, so no keys can be pressed. Start it again");
+        main.postDelayed(Helper::tryConnect, 1500);
+    }
+
+    /** What is still needed before keys can be pressed. */
+    static int step(Context c) {
+        if (ok()) return READY;
+        if (running()) return allowed() ? STARTING : NOT_ALLOWED;
+        try {
+            c.getPackageManager().getPackageInfo(SHIZUKU, 0);
+            return NOT_RUNNING;
+        } catch (PackageManager.NameNotFoundException e) {
+            return NOT_INSTALLED;
+        }
+    }
+
+    /** Shizuku's question "Allow ...?". false = it was refused for good, so it has to be allowed inside Shizuku. */
+    static boolean askAllowed() {
+        try {
+            if (Shizuku.shouldShowRequestPermissionRationale()) return false;
+            Shizuku.requestPermission(1);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------ keys (any thread)
+
+    static boolean ok() { return svc != null; }
+
+    /** The keyboard is plugged in: keys can be pressed right now. */
+    static boolean ready() { return svc != null && plugged; }
+
+    private static final class Answer {
+        boolean ok = false;
+        String text = "";
+    }
+
+    private static Answer call(int code, int value) {
+        Answer a = new Answer();
+        IBinder b = svc;
+        if (b == null) return a;
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(KeyService.DESCRIPTOR);
+            data.writeInt(value);
+            if (!b.transact(code, data, reply, 0)) return a;
+            reply.readException();
+            a.ok = reply.readInt() == 1;
+            a.text = reply.readString();
+        } catch (Throwable e) { // it just stopped (onServiceDisconnected comes too)
+            a.ok = false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+        return a;
+    }
+
+    private static final Object PLUG = new Object();
+
+    /** Plug the keyboard in, if it isn't yet. Waits until Android uses it (about 0.2 s). */
+    static boolean plug() {
+        synchronized (PLUG) {
+            if (ready()) return true;
+            if (!ok()) return false;
+            Answer a = call(KeyService.PLUG, Prefs.get(app).getBoolean(Prefs.KEY_DIRECT, true) ? 1 : 0);
+            char how = a.text.isEmpty() ? 'X' : a.text.charAt(0);
+            String more = a.text.length() > 2 ? a.text.substring(2) : "";
+            plugged = a.ok && how != 'X';
+            if (how == 'K') {
+                State.log("-1".equals(more) ? "Keyboard plugged in, but Android doesn't seem to use it"
+                        : "Keyboard plugged in (" + more + " ms)");
+            } else if (how == 'A') {
+                State.log("Keys are sent through Android, not a keyboard (" + more + ")");
+            } else {
+                State.log("Keys can't be pressed on this phone: " + (more.isEmpty() ? "the helper doesn't answer" : more));
+            }
+            return plugged;
+        }
+    }
+
+    /** Lift all keys and unplug the keyboard. */
+    static void unplug() {
+        synchronized (PLUG) {
+            if (!plugged) return;
+            plugged = false;
+            call(KeyService.UNPLUG, 0);
+            State.log("Keyboard unplugged");
+        }
+    }
+
+    static boolean down(int code) {
+        if (!ready()) return false;
+        boolean ok = call(KeyService.DOWN, code).ok;
+        if (!ok && svc != null) broken();
+        return ok;
+    }
+
+    static boolean up(int code) { return ready() && call(KeyService.UP, code).ok; }
+
+    /** The keyboard is gone although nobody unplugged it: plug it in again. */
+    private static void broken() {
+        synchronized (PLUG) {
+            if (!plugged) return;
+            plugged = false;
+            State.log("The keyboard doesn't take keys anymore, plugging it in again");
+        }
+        State.wake();
+    }
+
+    /** The window that gets the keys now, see KeyService.focus(). "?" = can't be read. */
+    static String focus() {
+        Answer a = call(KeyService.FOCUS, 0);
+        return a.ok ? a.text : "?";
+    }
+}

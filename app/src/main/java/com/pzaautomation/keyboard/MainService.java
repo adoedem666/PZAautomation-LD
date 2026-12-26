@@ -1,4 +1,4 @@
-package com.pzaautomation.ld;
+package com.pzaautomation.keyboard;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -50,15 +51,15 @@ import java.util.Locale;
 
 /**
  * The main service (in the foreground, with a notification):
- * - the root helper and KeyEngine (Walk, Hold, Tap),
+ * - the helper and KeyEngine (Walk, Hold, Tap),
  * - a small copy of the screen and Enter: press F when the picked colour shows up under E,
  * - the panel, the small bar, the key chooser and the marker E.
  */
 public class MainService extends Service {
 
     public static final String EXTRA_CODE = "code", EXTRA_DATA = "data", EXTRA_START_ENTER = "start_enter";
-    public static final String ACTION_STOP = "com.pzaautomation.ld.STOP";
-    public static final String ACTION_SHOW = "com.pzaautomation.ld.SHOW";
+    public static final String ACTION_STOP = "com.pzaautomation.keyboard.STOP";
+    public static final String ACTION_SHOW = "com.pzaautomation.keyboard.SHOW";
     private static final String CHANNEL = "main";
     /** Longest side of the copy of the screen. Colours need little detail, and copying is the heaviest thing the app does. */
     private static final int MAX_SIDE = 480;
@@ -110,8 +111,8 @@ public class MainService extends Service {
         engine = new Thread(this::engineLoop, "enter-bunker");
         engine.setDaemon(true);
         engine.start();
-        new Thread(() -> Root.start(this)).start();
-        State.log("PZAautomation LD started");
+        Helper.connect(this);
+        State.log("PZAautomationKeyboard started");
     }
 
     @Override
@@ -127,13 +128,15 @@ public class MainService extends Service {
         if (intent != null && intent.getBooleanExtra(EXTRA_START_ENTER, false) && State.capturing) {
             State.setEnter(true);
         }
-        showPanel();
+        setAsking(false);
+        // (not after you answered the question, or the small bar would open into the big panel)
+        if (panel == null || intent == null || !intent.hasExtra(EXTRA_DATA)) showPanel();
         return START_NOT_STICKY;
     }
 
     private void startAsForeground(boolean withCapture) {
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "PZAautomation LD", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "PZAautomationKeyboard", NotificationManager.IMPORTANCE_LOW));
         PendingIntent piPanel = PendingIntent.getService(this, 1,
                 new Intent(this, MainService.class).setAction(ACTION_SHOW),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -142,7 +145,7 @@ public class MainService extends Service {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Icon ic = Icon.createWithResource(this, android.R.drawable.ic_menu_view);
         Notification n = new Notification.Builder(this, CHANNEL)
-                .setContentTitle("PZAautomation LD is running")
+                .setContentTitle("PZAautomationKeyboard is running")
                 .setContentText("Tap to show the panel")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setOngoing(true)
@@ -150,7 +153,12 @@ public class MainService extends Service {
                 .addAction(new Notification.Action.Builder(ic, "Show panel", piPanel).build())
                 .addAction(new Notification.Action.Builder(ic, "Stop everything", piStop).build())
                 .build();
-        if (Build.VERSION.SDK_INT >= 29 && (withCapture || projection != null)) {
+        // Android 14 and up: "copies the screen" may only be said once you allowed it. Without it this is the "special use" kind.
+        boolean capture = withCapture || projection != null;
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    | (capture ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0));
+        } else if (capture) {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         } else {
             startForeground(1, n);
@@ -174,13 +182,13 @@ public class MainService extends Service {
         } catch (Exception ignored) { }
         if (engine != null) engine.interrupt();
         if (keys != null) keys.stop();
-        Root.stop();
+        Helper.disconnect();
         stopCapture();
         if (frameThread != null) frameThread.quitSafely();
         main.post(this::removeAllOverlays);
         instance = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
-        State.log("PZAautomation LD stopped");
+        State.log("PZAautomationKeyboard stopped");
         super.onDestroy();
     }
 
@@ -213,6 +221,8 @@ public class MainService extends Service {
                 @Override public void onStop() {
                     main.post(() -> {
                         stopCapture();
+                        State.log("Screen capture stopped");
+                        if (alive) startAsForeground(false);
                         if (State.enterOn) {
                             State.setEnter(false);
                             toast("Screen capture stopped, so Enter is off now.");
@@ -224,7 +234,7 @@ public class MainService extends Service {
                 computeSizes();
                 reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
                 reader.setOnImageAvailableListener(frameListener, frameHandler);
-                vd = projection.createVirtualDisplay("pza-ld", capW, capH, dpi,
+                vd = projection.createVirtualDisplay("pza-keyboard", capW, capH, dpi,
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
                 paused = false;
             }
@@ -233,6 +243,7 @@ public class MainService extends Service {
             State.wake();
         } catch (Exception e) {
             State.log("Screen capture failed: " + e.getMessage());
+            toast("Screen capture could not start: " + e.getMessage());
             stopCapture();
         }
     }
@@ -247,7 +258,7 @@ public class MainService extends Service {
         projection = null;
     }
 
-    // The screen size is remembered, because Android 9 asks the system every time. Read again when the display changed.
+    // The screen size is remembered. Read again when the display changed.
     private final Object sizeLock = new Object();
     private int dispW, dispH;
     private volatile boolean displayChanged = true;
@@ -547,6 +558,7 @@ public class MainService extends Service {
         int fpsCount = 0, fps = 0, lagMs = -1;
         while (alive) {
             long start = State.now();
+            int gen = State.wakeGen();    // read before looking at the switches (see State.idle)
             Cfg c = cfg();
             long soon = -1;               // the key is due in this many ms
             boolean watching = false;
@@ -568,7 +580,7 @@ public class MainService extends Service {
                     gone = presses = 0;
                     seenAt = lostAt = 0;
                     State.spotPct = 0;
-                    State.pause(500); // turning Enter on, picking a colour and the start of the capture wake this at once
+                    State.idle(gen, 60_000); // turning Enter on, picking a colour and the start of the capture wake this at once
                     continue;
                 }
                 setPaused(false);
@@ -577,7 +589,7 @@ public class MainService extends Service {
                 if (spot == null) {
                     State.enterTrouble = true;
                     State.enterStatus = c.spot == null ? "E isn't placed yet" : "Place E again (new screen size)";
-                    State.pause(300);
+                    State.idle(gen, 300);
                     continue;
                 }
 
@@ -643,7 +655,11 @@ public class MainService extends Service {
                 } else {
                     boolean first = armed;
                     long left = first ? c.waitMs - (now - seenAt) : c.retryMs - (now - pressAt);
-                    if (left > 0) {
+                    String wait = KeyEngine.blocked();
+                    if (wait != null) {
+                        soon = 100;
+                        State.enterStatus = wait;
+                    } else if (left > 0) {
                         soon = left;
                         if (first) State.enterStatus = "Color seen, waiting a moment";
                     } else if (first || fresh >= FRESH_PICTURES) {
@@ -700,13 +716,20 @@ public class MainService extends Service {
             return;
         }
         if (!State.capturing) {
-            startActivity(new Intent(this, LaunchActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    .putExtra(LaunchActivity.EXTRA_START_ENTER, true));
+            openLaunch(LaunchActivity.EXTRA_START_ENTER);
             return;
         }
         State.setEnter(true);
         updatePanel();
+    }
+
+    /** The invisible screen that shows Android's question about screen capture. */
+    private void openLaunch(String extra) {
+        try {
+            startActivity(new Intent(this, LaunchActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(extra, true));
+        } catch (Exception e) {
+            toast("Android's question about screen capture can't be opened: " + e.getMessage());
+        }
     }
 
     private void toggleList(int i) {
@@ -731,7 +754,7 @@ public class MainService extends Service {
     private static final int CLOSE_IDLE = 0xFF5D2020, CLOSE_ARMED = 0xFFD32F2F, IN_USE = 0xFF2E7D32;
     private static final long CLOSE_CONFIRM_MS = 3000;
     /** Smallest height of buttons that are used often (dp): the keys on the cards, [+], and the small bar. */
-    private static final int KEY_TARGET = 32, MINI_H = 34;
+    private static final int KEY_TARGET = 38, MINI_H = 42;
     private long closeArmedAt = 0;
     /** 0 = Enter, 1 = Walk, 2 = Hold, 3 = Tap. */
     static final String[] NAMES = { "Enter", "Walk", "Hold", "Tap" };
@@ -748,7 +771,7 @@ public class MainService extends Service {
     /** 0 = off, 1 = works, 2 = on, but it can't work right now. */
     private static int level(int i) {
         if (!isOn(i)) return 0;
-        if (!State.helperOk) return 2;
+        if (KeyEngine.blocked() != null) return 2;
         if (i == 0) return State.capturing && !State.enterTrouble ? 1 : 2;
         String s = status(i);
         return s.startsWith(KeyEngine.WORKS_HOLD) || s.startsWith(KeyEngine.WORKS_TAP) ? 1 : 2;
@@ -769,9 +792,9 @@ public class MainService extends Service {
         lp.gravity = Gravity.TOP | Gravity.START;
         lp.x = x;
         lp.y = y;
-        if (Build.VERSION.SDK_INT >= 28) {
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
+        // the whole screen counts, also next to the camera and under bars, so x and y are always real screen positions
+        lp.setFitInsetsTypes(0);
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         return lp;
     }
 
@@ -780,9 +803,70 @@ public class MainService extends Service {
             wm.addView(v, lp);
             return true;
         } catch (Exception e) {
-            toast("The panel can't be shown over the game. Allow \"Display over other apps\" for PZAautomation LD.");
+            toast("The panel can't be shown over the game. Allow \"Display over other apps\" for PZAautomationKeyboard.");
             return false;
         }
+    }
+
+    /** The panel or the small bar. Android also tells it when you touch anywhere else (not where). */
+    private final class PanelLayout extends LinearLayout {
+        PanelLayout() { super(MainService.this); }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                touchedOutside();
+                return true;
+            }
+            return super.dispatchTouchEvent(e);
+        }
+    }
+
+    private boolean lookPending = false;
+
+    /**
+     * You may have opened the notifications or another app: look soon if Roblox is still in front (KeyEngine). Without this a
+     * quick look at the notifications could go unnoticed, and then the game would think that all keys are up.
+     */
+    private void touchedOutside() {
+        if (lookPending || !State.anyOn()) return;
+        lookPending = true;
+        main.postDelayed(State::wake, 120); // it may take a moment until the other window is there
+        main.postDelayed(() -> {
+            lookPending = false;
+            State.wake();
+        }, 450);
+    }
+
+    // ---- Android's screen capture question
+
+    private boolean asking = false;
+    private final Runnable askingOver = () -> setAsking(false);
+
+    /** Android's question is shown or answered. The panel would cover it, so it is hidden meanwhile. */
+    void setAsking(boolean on) {
+        main.removeCallbacks(askingOver);
+        if (on) main.postDelayed(askingOver, 60_000); // you left without answering: don't stay hidden forever
+        asking = on;
+        applyAsking();
+    }
+
+    private void applyAsking() {
+        int v = asking ? View.GONE : View.VISIBLE;
+        if (panel != null) panel.setVisibility(v);
+        if (mini != null) mini.setVisibility(v);
+    }
+
+    /** The phone was turned: keep everything on the screen. */
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        displayChanged = true;
+        main.post(() -> {
+            updateScrollCap();
+            if (panel != null && !minimized && !panelHiddenForEdit) panel.post(() -> keepOnScreen(panel, panelLp));
+            if (mini != null) mini.post(() -> keepOnScreen(mini, lpMini));
+        });
     }
 
     private void removeWindow(View v) {
@@ -811,8 +895,8 @@ public class MainService extends Service {
     }
 
     private TextView keyBadge(String text) {
-        TextView b = chip(text, 12, KEY_BG, KEY_FG);
-        b.setMinWidth(dp(30));
+        TextView b = chip(text, 13, KEY_BG, KEY_FG);
+        b.setMinWidth(dp(34));
         b.setPadding(dp(7), dp(3), dp(7), dp(3));
         GradientDrawable d = rounded(KEY_BG, 6);
         d.setStroke(dp(1), 0xFF90A4AE);
@@ -925,7 +1009,7 @@ public class MainService extends Service {
     /** The height that is left below the title. */
     private void updateScrollCap() {
         if (bodyScroll == null) return;
-        int cap = Math.max(dp(120), realSize().y - dp(16 + 44 + 16));
+        int cap = Math.max(dp(120), realSize().y - dp(16 + 46 + 16));
         if (cap != bodyScroll.maxPx) {
             bodyScroll.maxPx = cap;
             bodyScroll.requestLayout();
@@ -934,7 +1018,7 @@ public class MainService extends Service {
 
     private LinearLayout panel, timesBox;
     private WindowManager.LayoutParams panelLp;
-    private TextView title, rootLine, timesHead, modeChip, lastLog;
+    private TextView title, helperLine, timesHead, modeChip, lastLog;
     private final LinearLayout[] cardBox = new LinearLayout[4], keyRow = new LinearLayout[4];
     private final TextView[] cardTitle = new TextView[4], cardSt = new TextView[4];
     private final int[] shownLevel = { -1, -1, -1, -1 };
@@ -963,7 +1047,9 @@ public class MainService extends Service {
             buildPanel();
             SharedPreferences sp = Prefs.get(this);
             panelLp = overlayParams(sp.getInt(Prefs.PANEL_X, dp(12)), sp.getInt(Prefs.PANEL_Y, dp(24)),
-                    dp(320), ViewGroup.LayoutParams.WRAP_CONTENT);
+                    dp(330), ViewGroup.LayoutParams.WRAP_CONTENT);
+            panelLp.flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+            applyAsking();
             makeDraggable(title, panel, panelLp, () -> { keepOnScreen(panel, panelLp); savePanelPos(); });
             if (!addWindow(panel, panelLp)) {
                 panel = null;
@@ -982,9 +1068,11 @@ public class MainService extends Service {
         c.setBackground(rounded(CARD_OFF, 10));
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
-        TextView t = text(12, Color.WHITE, true);
+        left.setMinimumHeight(dp(KEY_TARGET));
+        left.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = text(14, Color.WHITE, true);
         t.setSingleLine(true);
-        TextView s = text(10, 0xFFE0E0E0, false);
+        TextView s = text(11, 0xFFE0E0E0, false);
         s.setSingleLine(true);
         s.setEllipsize(TextUtils.TruncateAt.END);
         left.addView(t);
@@ -1083,15 +1171,17 @@ public class MainService extends Service {
 
     private void adjustRow(LinearLayout parent, String label, String key, int def, int[] steps) {
         LinearLayout r = row();
-        TextView l = text(11, TXT_SEC, false);
+        TextView l = text(12, TXT_SEC, false);
         l.setText(label);
-        TextView minus = chip("\u2212", 14, BTN, Color.WHITE);
-        minus.setMinWidth(dp(40));
+        TextView minus = chip("\u2212", 16, BTN, Color.WHITE);
+        minus.setMinWidth(dp(42));
+        minus.setMinHeight(dp(36));
         minus.setPadding(dp(8), dp(4), dp(8), dp(4));
-        TextView plus = chip("+", 14, BTN, Color.WHITE);
-        plus.setMinWidth(dp(40));
+        TextView plus = chip("+", 16, BTN, Color.WHITE);
+        plus.setMinWidth(dp(42));
+        plus.setMinHeight(dp(36));
         plus.setPadding(dp(8), dp(4), dp(8), dp(4));
-        TextView val = text(12, Color.WHITE, true);
+        TextView val = text(13, Color.WHITE, true);
         val.setGravity(Gravity.CENTER);
         val.setMinWidth(dp(66));
         View.OnClickListener step = v -> {
@@ -1119,18 +1209,20 @@ public class MainService extends Service {
         Arrays.fill(shownLevel, -1);
         shownMode = -1;
         adjusters.clear();
-        panel = new LinearLayout(this);
+        panel = new PanelLayout();
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(10), dp(6), dp(10), dp(10));
         panel.setBackground(rounded(BG_PANEL, 14));
 
         LinearLayout head = row();
-        title = text(12, TXT_SEC, false);
-        title.setText("\u2630  PZAautomation LD");
+        title = text(13, TXT_SEC, false);
+        title.setMinHeight(dp(40));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setText("\u2630  PZAautomationKeyboard");
         title.setPadding(dp(2), dp(6), dp(6), dp(6));
-        GlyphView min = new GlyphView(this, GlyphView.MIN, Color.WHITE, BTN, 34);
+        GlyphView min = new GlyphView(this, GlyphView.MIN, Color.WHITE, BTN, 40);
         min.setOnClickListener(v -> { haptic(v); minimizePanel(); });
-        GlyphView close = new GlyphView(this, GlyphView.CLOSE, Color.WHITE, CLOSE_IDLE, 34);
+        GlyphView close = new GlyphView(this, GlyphView.CLOSE, Color.WHITE, CLOSE_IDLE, 40);
         // ✕ needs two taps (within 3 seconds), so missing — by a bit doesn't stop everything
         close.setOnClickListener(v -> {
             haptic(v);
@@ -1153,11 +1245,10 @@ public class MainService extends Service {
         head.addView(close, wrap(14));
         panel.addView(head);
 
-        // the part below the title scrolls when it is taller than the screen (small LDPlayer resolution)
+        // the part below the title scrolls when it is taller than the screen
         bodyScroll = new CappedScroll(this);
-        // no scrollbar: on Android 9 it catches mouse clicks at the right edge, and then [+] and + there can't be clicked.
-        // Scrolling still works (mouse wheel or dragging).
-        bodyScroll.setVerticalScrollBarEnabled(false);
+        bodyScroll.setVerticalFadingEdgeEnabled(true); // shows that there is more
+        bodyScroll.setFadingEdgeLength(dp(14));
         bodyScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -1165,13 +1256,14 @@ public class MainService extends Service {
         panel.addView(bodyScroll, fill(0));
         updateScrollCap();
 
-        rootLine = text(10, 0xFFFFB74D, false);
-        rootLine.setVisibility(View.GONE);
-        body.addView(rootLine, fill(0));
+        helperLine = text(12, 0xFFFFB74D, false);
+        helperLine.setVisibility(View.GONE);
+        body.addView(helperLine, fill(0));
 
         for (int i = 0; i < 4; i++) body.addView(card(i), fill(i == 0 ? 2 : 4));
 
-        timesHead = chip("", 11, 0xFF222222, TXT_SEC);
+        timesHead = chip("", 12, 0xFF222222, TXT_SEC);
+        timesHead.setMinHeight(dp(36));
         timesHead.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         timesHead.setOnClickListener(v -> {
             haptic(v);
@@ -1189,7 +1281,8 @@ public class MainService extends Service {
         adjustRow(timesBox, "Enter: press again after", Prefs.ENTER_RETRY, Prefs.D_ENTER_RETRY, Prefs.ENTER_RETRY_STEPS);
         adjustRow(timesBox, "Tap: every", Prefs.AT_EVERY, Prefs.D_AT_EVERY, Prefs.AT_EVERY_STEPS);
         adjustRow(timesBox, "Tap: press length", Prefs.AT_PRESS, Prefs.D_AT_PRESS, Prefs.AT_PRESS_STEPS);
-        modeChip = chip("", 11, BTN, Color.WHITE);
+        modeChip = chip("", 12, BTN, Color.WHITE);
+        modeChip.setMinHeight(dp(36));
         modeChip.setOnClickListener(v -> {
             haptic(v);
             SharedPreferences sp = Prefs.get(this);
@@ -1202,7 +1295,8 @@ public class MainService extends Service {
         body.addView(timesBox, fill(0));
         applyTimesOpen(Prefs.get(this).getBoolean(Prefs.PANEL_TIMES, false));
 
-        TextView pos = chip(SET_E, 12, BTN, Color.WHITE);
+        TextView pos = chip(SET_E, 13, BTN, Color.WHITE);
+        pos.setMinHeight(dp(40));
         pos.setOnClickListener(v -> { haptic(v); startEdit(); });
         body.addView(pos, fill(8));
 
@@ -1246,9 +1340,9 @@ public class MainService extends Service {
         if (panelHiddenForEdit) return;
         updateScrollCap();
 
-        String rl = State.helperOk ? "" : "Root: " + (State.helperInfo.isEmpty() ? "not started" : State.helperInfo);
-        rootLine.setVisibility(rl.isEmpty() ? View.GONE : View.VISIBLE);
-        setIf(rootLine, rl);
+        String rl = helperText(Helper.step(this));
+        helperLine.setVisibility(rl.isEmpty() ? View.GONE : View.VISIBLE);
+        setIf(helperLine, rl);
 
         for (int i = 0; i < 4; i++) {
             if (lv[i] != shownLevel[i]) {
@@ -1277,6 +1371,17 @@ public class MainService extends Service {
         setIf(lastLog, l.isEmpty() ? "-" : l);
     }
 
+    /** What is missing before keys can be pressed, or "". */
+    private static String helperText(int step) {
+        switch (step) {
+            case Helper.NOT_INSTALLED: return "Shizuku isn't installed. Open the app for the setup.";
+            case Helper.NOT_RUNNING: return "Shizuku isn't started. Open Shizuku and tap Start.";
+            case Helper.NOT_ALLOWED: return "Shizuku hasn't allowed this app yet. Open the app.";
+            case Helper.STARTING: return "Starting the helper...";
+            default: return "";
+        }
+    }
+
     // ================================================================== the small bar
 
     private LinearLayout mini;
@@ -1293,14 +1398,15 @@ public class MainService extends Service {
         minimized = true;
         Prefs.get(this).edit().putBoolean(Prefs.PANEL_MIN, true).apply();
 
-        mini = row();
+        mini = new PanelLayout();
+        mini.setGravity(Gravity.CENTER_VERTICAL);
         mini.setPadding(dp(4), dp(4), dp(4), dp(4));
         mini.setBackground(rounded(BG_PANEL, MINI_H / 2f + 4)); // round ends
         GlyphView grip = new GlyphView(this, GlyphView.GRIP, TXT_SEC, 0x00000000, MINI_H);
         mini.addView(grip);
         for (int i = 0; i < 4; i++) {
             final int k = i;
-            TextView b = chip(NAMES[i], 12, CARD_OFF, Color.WHITE);
+            TextView b = chip(NAMES[i], 14, CARD_OFF, Color.WHITE);
             b.setPadding(dp(12), 0, dp(12), 0);
             b.setBackground(rounded(CARD_OFF, MINI_H / 2f)); // pill
             b.setMinHeight(dp(MINI_H));
@@ -1319,6 +1425,8 @@ public class MainService extends Service {
         Arrays.fill(miniShown, -1);
 
         lpMini = overlayParams(panelLp.x, panelLp.y, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpMini.flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        applyAsking();
         makeDraggable(grip, mini, lpMini, () -> { keepOnScreen(mini, lpMini); savePanelPos(); });
         if (!addWindow(mini, lpMini)) {
             mini = null;
@@ -1376,16 +1484,16 @@ public class MainService extends Service {
         picker.setBackground(rounded(0xF71B1B1B, 14));
 
         LinearLayout head = row();
-        TextView h = text(13, Color.WHITE, true);
+        TextView h = text(14, Color.WHITE, true);
         h.setText("\u2630  " + heading);
         h.setPadding(0, dp(6), dp(10), dp(6));
         head.addView(h, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (allowRemove) {
-            TextView rm = chip("Remove", 12, 0xFF5D2020, Color.WHITE);
+            TextView rm = chip("Remove", 13, 0xFF5D2020, Color.WHITE);
             rm.setOnClickListener(v -> { haptic(v); hidePicker(); cb.picked(-1); updatePanel(); });
             head.addView(rm, wrap(6));
         }
-        TextView cancel = chip("Cancel", 12, BTN, Color.WHITE);
+        TextView cancel = chip("Cancel", 13, BTN, Color.WHITE);
         cancel.setOnClickListener(v -> { haptic(v); hidePicker(); });
         head.addView(cancel, wrap(6));
         picker.addView(head);
@@ -1396,7 +1504,8 @@ public class MainService extends Service {
             for (int code : kRow) {
                 String n = Keys.name(code);
                 TextView b = keyBadge(n);
-                b.setMinWidth(dp(n.length() > 2 ? 54 : 36));
+                b.setMinWidth(dp(n.length() > 2 ? 58 : 42));
+                b.setMinHeight(dp(KEY_TARGET));
                 if (inUse.contains(code)) {
                     GradientDrawable d = rounded(IN_USE, 6);
                     d.setStroke(dp(1), 0xFF81C784);
@@ -1414,7 +1523,7 @@ public class MainService extends Service {
             picker.addView(r, fill(5));
         }
         TextView note = text(10, TXT_SEC, false);
-        note.setText("Green = already used here. The app presses these keys inside LDPlayer, your PC keyboard stays free.");
+        note.setText("Green = already used here.");
         picker.addView(note, fill(8));
 
         WindowManager.LayoutParams lp = overlayParams(0, 0, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1479,20 +1588,20 @@ public class MainService extends Service {
         TextView tt = text(13, Color.WHITE, true);
         tt.setText("\u2630  Place E");
         tt.setPadding(0, dp(8), dp(10), dp(8));
-        tbPick = chip("Pick color", 12, BTN, Color.WHITE);
+        tbPick = chip("Pick color", 13, BTN, Color.WHITE);
         tbPick.setCompoundDrawablePadding(dp(6));
         tbPick.setOnClickListener(v -> { haptic(v); pickColorFromEdit(); });
         GradientDrawable swatch = rounded(0xFF000000 | Prefs.enterColor(Prefs.get(this)), 3);
         swatch.setStroke(dp(1), Color.WHITE);
         swatch.setSize(dp(16), dp(16));
         tbPick.setCompoundDrawablesWithIntrinsicBounds(swatch, null, null, null);
-        TextView done = chip("Done", 12, BTN_GREEN, Color.WHITE);
+        TextView done = chip("Done", 13, BTN_GREEN, Color.WHITE);
         done.setOnClickListener(v -> { haptic(v); endEdit(); });
         r1.addView(tt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         r1.addView(tbPick, wrap(6));
         r1.addView(done, wrap(6));
         toolbar.addView(r1);
-        TextView hint = text(11, TXT_SEC, false);
+        TextView hint = text(12, TXT_SEC, false);
         hint.setText("Drag E so its little window is on plain green of the Enter Bunker button, not on a letter.\n"
                 + "The green is set already. If Enter doesn't react, tap Pick color while Enter Bunker is showing.");
         toolbar.addView(hint, fill(4));
@@ -1520,7 +1629,7 @@ public class MainService extends Service {
             boolean wasCapturing = State.capturing;
             pickReq = true;
             State.wake();
-            if (!wasCapturing) startActivity(new Intent(this, LaunchActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            if (!wasCapturing) openLaunch(LaunchActivity.EXTRA_CAPTURE);
             final long until = State.now() + (wasCapturing ? 6000 : 60000);
             main.postDelayed(new Runnable() {
                 @Override public void run() {
@@ -1616,8 +1725,4 @@ public class MainService extends Service {
                 .apply();
     }
 
-    /** For "Test the Enter key" in the app. */
-    public void testKey(int code) {
-        keys.testKey(code);
-    }
 }
