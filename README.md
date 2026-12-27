@@ -23,9 +23,10 @@ It needs **[Shizuku](https://shizuku.rikka.app/)** (free, no root). Android does
 
 ## Good to know
 
-- The keyboard is only plugged in while something is on, and unplugged 3 seconds after everything is off. The game may hide its touch buttons while there is a keyboard. They should come back when it is unplugged.
+- The keyboard is plugged in when you turn the first thing on, and stays in until you press **✕**. The first tap takes about 2 seconds (Android and Roblox have to notice the keyboard), after that everything reacts at once.
+- The game hides its touch buttons when it sees a keyboard. To get them back: press **✕**, then close the game and open it again.
 - Keys only go to Roblox. When you open the notifications or another app, all keys go up within about half a second, and down again when you are back. (Advanced > *Only press keys in Roblox*)
-- Turn Hold, Walk and Tap off before you type in the chat, or their letters end up there.
+- Press **✕** before you type in the chat. Otherwise the letters of Hold, Walk and Tap end up there, and the phone may not show its own on-screen keyboard.
 - When the app or the helper stops for any reason, Linux removes the keyboard, and that lifts all keys.
 
 ## Panel
@@ -45,8 +46,8 @@ It needs **[Shizuku](https://shizuku.rikka.app/)** (free, no root). Android does
 
 ## How it works
 
-- `KeyService` runs in a process of its own that Shizuku starts, with the rights of `adb shell`. It makes a virtual USB keyboard with `/dev/uhid`, the way [scrcpy](https://github.com/Genymobile/scrcpy) does it. If a phone doesn't allow that, keys are sent through Android's InputManager instead.
-- `Helper` is the app's side of it, `KeyEngine` decides which keys are down.
+- `KeyService` runs in a process of its own that Shizuku starts, with the rights of `adb shell`. It makes a virtual USB keyboard with `/dev/uhid`, the way [scrcpy](https://github.com/Genymobile/scrcpy) does it. (Roblox ignores keys that don't come from a keyboard, like those of `adb shell input`.)
+- `Helper` is the app's side of it, `KeyEngine` decides which keys are down. No key is pressed until Android lists the keyboard, plus 1 second for Roblox. The first keys of Walk and Hold are pressed once more a second later, in case they got lost.
 - Enter looks at a spot of about 10 dp under E in a small copy of the screen (480 px), at every new picture. At least 60 % of the spot must be close to the picked color (red, green and blue each at most 40 away). After the key it waits until the color is gone: two pictures in a row and at least 0.1 s, not counting the first 0.2 s after the press. The screen is only copied while Enter is on, and no picture is saved or sent anywhere.
 
 ## Build

@@ -12,20 +12,15 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
-import android.view.InputDevice;
-import android.view.InputEvent;
-import android.view.KeyCharacterMap;
-import android.view.KeyEvent;
 
 import java.io.FileDescriptor;
-import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * The helper. It does NOT run inside the app: Shizuku starts it in a process of its own, with the rights of "adb shell".
@@ -35,14 +30,16 @@ import java.util.Map;
  * just plugged in. Linux removes it, and lifts all its keys, as soon as this process ends for whatever reason. And this
  * process ends when the app does. So no key can stay pressed.
  *
- * If a phone doesn't allow that, the keys are sent through Android's InputManager instead. (That works too, but if this process
- * crashed then, a key could stay down until it is turned off.)
+ * (Sending keys through Android's InputManager works without a keyboard, but Roblox ignores those keys.)
  */
 public final class KeyService extends Binder {
 
     static final String DESCRIPTOR = "com.pzaautomation.keyboard.KeyService";
     /** Raised whenever this class changes, so Shizuku starts the new one after an update. */
-    static final int VERSION = 1;
+    static final int VERSION = 2;
+
+    /** What the keyboard is called. The app finds it in Android's list by this name. */
+    static final String NAME = "PZAautomation keyboard";
 
     static final int HELLO = 1, PLUG = 2, UNPLUG = 3, DOWN = 4, UP = 5, RELEASE = 6, FOCUS = 7;
     /** Shizuku's own number for "stop". */
@@ -76,7 +73,10 @@ public final class KeyService extends Binder {
                 app.linkToDeath(this::quit, 0); // the app is gone: lift everything and stop
                 text = String.valueOf(Process.myUid());
                 break;
-            case PLUG: text = plug(data.readInt() == 1); break;
+            case PLUG:
+                text = plug();
+                ok = text.isEmpty();
+                break;
             case UNPLUG: unplug(); break;
             case DOWN: ok = key(data.readInt(), true); break;
             case UP: ok = key(data.readInt(), false); break;
@@ -99,40 +99,31 @@ public final class KeyService extends Binder {
 
     // ================================================================== the keys that are down
 
-    /** Key -> since when. */
-    private final Map<Integer, Long> held = new HashMap<>();
-    /** Through Android instead of the virtual keyboard. */
-    private boolean viaAndroid = false;
+    private final Set<Integer> held = new HashSet<>();
 
     /** Put the key down or lift it. false = that didn't work. */
     private synchronized boolean key(int code, boolean down) {
-        if (fd == null && !viaAndroid) return false;
-        if (held.containsKey(code) == down) return true;
+        if (fd == null) return false;
+        if (held.contains(code) == down) return true;
+        int usage = Keys.hid(code);
+        if (usage == 0) return false;
+        set(report, usage, down);
         try {
-            long now = SystemClock.uptimeMillis();
-            if (viaAndroid) {
-                Long since = held.get(code);
-                if (!inject(down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, code, since != null ? since : now)) return false;
-            } else {
-                int usage = Keys.hid(code);
-                if (usage == 0) return false;
-                set(usage, down);
-                writeReport();
-            }
-            if (down) held.put(code, now); else held.remove(code);
-            return true;
+            writeReport();
         } catch (Exception e) {
             return false;
         }
+        if (down) held.add(code); else held.remove(code);
+        return true;
     }
 
     private synchronized void releaseAll() {
-        for (int code : held.keySet().toArray(new Integer[0])) key(code, false);
+        for (int code : held.toArray(new Integer[0])) key(code, false);
     }
 
     // ================================================================== the virtual keyboard
 
-    private static final int UHID_DESTROY = 1, UHID_STOP = 3, UHID_OPEN = 4, UHID_CREATE2 = 11, UHID_INPUT2 = 12;
+    private static final int UHID_DESTROY = 1, UHID_STOP = 3, UHID_CREATE2 = 11, UHID_INPUT2 = 12;
     private static final int UHID_EVENT_SIZE = 4380, BUS_USB = 3;
     /** Number of ordinary keys (HID usages 0 to 101), as on a normal keyboard. */
     private static final int KEYS = 102;
@@ -165,12 +156,9 @@ public final class KeyService extends Binder {
 
     /** null = not plugged in. */
     private FileDescriptor fd;
-    private boolean opened = false;
     private final byte[] report = new byte[REPORT_SIZE];
 
     /** The bit of this key in the report. */
-    private void set(int usage, boolean down) { set(report, usage, down); }
-
     static void set(byte[] report, int usage, boolean down) {
         int bit = usage >= 0xE0 ? usage - 0xE0 : 8 + usage;
         if (down) report[bit >> 3] |= (byte) (1 << (bit & 7));
@@ -200,63 +188,42 @@ public final class KeyService extends Binder {
         Os.write(fd, m, 0, m.length);
     }
 
-    /**
-     * Plug the keyboard in and wait until Android uses it. The answer: "K 180" = it took 180 ms, "K -1" = Android didn't say
-     * that it uses it, "A why" = keys go through Android.
-     */
-    private synchronized String plug(boolean keyboard) {
-        if (fd != null || viaAndroid) unplug();
-        String why = "switched off";
-        if (keyboard) {
-            FileDescriptor f = null;
-            try {
-                f = Os.open("/dev/uhid", OsConstants.O_RDWR, 0);
-                byte[] m = createMessage("PZAautomation keyboard");
-                long start = SystemClock.uptimeMillis();
-                Os.write(f, m, 0, m.length);
-                java.util.Arrays.fill(report, (byte) 0);
-                opened = false;
-                fd = f;
-                final FileDescriptor mine = f;
-                Thread t = new Thread(() -> listen(mine), "keyboard");
-                t.setDaemon(true);
-                t.start();
-                long until = start + 2000, now;
-                while (!opened && fd == mine && (now = SystemClock.uptimeMillis()) < until) wait(until - now);
-                if (fd != mine) throw new IOException("Android removed it");
-                return "K " + (opened ? SystemClock.uptimeMillis() - start : -1);
-            } catch (Exception e) {
-                why = String.valueOf(e.getMessage());
-                if (f != null && fd == null) close(f);
-                fd = null;
-            }
-        }
+    /** Plug the keyboard in. Android needs a moment to find it: see Helper.plug(). Returns "" or why it isn't possible. */
+    private synchronized String plug() {
+        unplug();
+        FileDescriptor f = null;
         try {
-            findInject();
-            viaAndroid = true;
-            return "A " + why;
+            f = Os.open("/dev/uhid", OsConstants.O_RDWR, 0);
+            byte[] m = createMessage(NAME);
+            Os.write(f, m, 0, m.length);
         } catch (Exception e) {
-            return "X " + why + "; " + e;
+            if (f != null) close(f);
+            return String.valueOf(e.getMessage());
         }
+        Arrays.fill(report, (byte) 0);
+        fd = f;
+        final FileDescriptor mine = f;
+        Thread t = new Thread(() -> listen(mine), "keyboard");
+        t.setDaemon(true);
+        t.start();
+        return "";
     }
 
     private synchronized void unplug() {
         releaseAll();
         held.clear();
-        viaAndroid = false;
         if (fd == null) return;
         // the reader still uses the file, so closing it isn't enough: say that the keyboard is gone. The reader closes it.
         byte[] m = ByteBuffer.allocate(4).order(ByteOrder.nativeOrder()).putInt(UHID_DESTROY).array();
         try { Os.write(fd, m, 0, m.length); } catch (Exception ignored) { }
         fd = null;
-        notifyAll();
     }
 
     private static void close(FileDescriptor f) {
         try { Os.close(f); } catch (ErrnoException ignored) { }
     }
 
-    /** What Linux says about the keyboard: OPEN = Android has found it and listens to it. */
+    /** Reads what Linux says about the keyboard, until it is gone. */
     private void listen(FileDescriptor f) {
         byte[] buf = new byte[UHID_EVENT_SIZE];
         try {
@@ -270,14 +237,8 @@ public final class KeyService extends Binder {
                 if (Os.poll(new StructPollfd[] { p }, 1000) == 0) continue;
                 if (Os.read(f, buf, 0, buf.length) < 4) break;
                 int type = ByteBuffer.wrap(buf).order(ByteOrder.nativeOrder()).getInt();
-                if (type == UHID_OPEN) {
-                    synchronized (this) {
-                        opened = true;
-                        notifyAll();
-                    }
-                } else if (type == UHID_STOP) {
-                    break;
-                }
+                // (UHID_OPEN is no sign that Android uses the keyboard: parts of Linux open it within a few ms)
+                if (type == UHID_STOP) break;
             }
         } catch (Exception ignored) {
         } finally {
@@ -286,39 +247,9 @@ public final class KeyService extends Binder {
                 if (fd == f) { // not our doing
                     fd = null;
                     held.clear();
-                    notifyAll();
                 }
             }
         }
-    }
-
-    // ================================================================== through Android
-
-    private Object im;
-    private Method injectMethod;
-
-    private void findInject() throws Exception {
-        if (injectMethod != null) return;
-        Exception last = null;
-        for (String c : new String[] { "android.hardware.input.InputManagerGlobal", "android.hardware.input.InputManager" }) {
-            try {
-                Class<?> k = Class.forName(c);
-                Object o = k.getMethod("getInstance").invoke(null);
-                Method m = k.getMethod("injectInputEvent", InputEvent.class, int.class);
-                im = o;
-                injectMethod = m;
-                return;
-            } catch (Exception e) {
-                last = e;
-            }
-        }
-        throw last;
-    }
-
-    private boolean inject(int action, int code, long downTime) throws Exception {
-        KeyEvent e = new KeyEvent(downTime, SystemClock.uptimeMillis(), action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
-        return Boolean.TRUE.equals(injectMethod.invoke(im, e, 0)); // 0 = don't wait for the game
     }
 
     // ================================================================== which window gets the keys

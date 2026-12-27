@@ -110,8 +110,6 @@ public final class Prefs {
     /** Tap: all keys at the same time (true) or one after another (false). */
     public static final String AT_ALL = "at_all";
 
-    /** How keys are sent: true = with a virtual keyboard (like a real one), false = through Android. */
-    public static final String KEY_DIRECT = "key_direct";
     /** Only press keys while Roblox is in front. */
     public static final String ONLY_GAME = "only_game";
 

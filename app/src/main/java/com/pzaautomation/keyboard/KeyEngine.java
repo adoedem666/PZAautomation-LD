@@ -14,8 +14,9 @@ import java.util.Set;
  * - Tap: the keys are tapped every N ms (one by one or all together),
  * - Enter: pressEnter() is called when the Enter Bunker button shows.
  *
- * The keyboard is only plugged in while something is on, because the game may hide its touch buttons when there is one.
- * And keys go to whatever is in front. So as soon as that isn't Roblox anymore, all keys are lifted. They go down again when
+ * The keyboard is plugged in when the first thing is turned on, and stays in until the service stops. (Unplugging it earlier
+ * doesn't bring the game's touch buttons back, and the game needs a moment again each time.)
+ * Keys go to whatever is in front. So as soon as that isn't Roblox anymore, all keys are lifted. They go down again when
  * Roblox is back.
  */
 public final class KeyEngine {
@@ -23,8 +24,10 @@ public final class KeyEngine {
     /** How a status starts when it works (the panel shows it green then). */
     static final String WORKS_HOLD = "Holding ", WORKS_TAP = "Tapping ";
 
-    /** The keyboard stays plugged in this long after everything was turned off, so off and on again changes nothing. */
-    private static final long UNPLUG_MS = 3000;
+    /** After Android has found the keyboard, Roblox gets this long to notice it before the first key is pressed (ms). */
+    private static final long SETTLE_MS = 1000;
+    /** The first keys that Walk or Hold press on a new keyboard are pressed once more after this (ms), in case they got lost. */
+    private static final long AGAIN_MS = 1000;
     /** How often to look which app is in front: while Roblox is, and while it isn't (ms). */
     private static final long LOOK_GAME = 2000, LOOK_AWAY = 500;
 
@@ -73,7 +76,8 @@ public final class KeyEngine {
     static String blocked() {
         if (!Helper.ok()) return "Shizuku isn't ready";
         if (!State.inGame) return "Waiting for Roblox";
-        return Helper.ready() ? null : "Plugging the keyboard in";
+        if (!Helper.ready()) return "Plugging the keyboard in";
+        return State.now() - Helper.pluggedAt < SETTLE_MS ? "Getting the keyboard ready" : null;
     }
 
     // ------------------------------------------------------------------ is Roblox in front?
@@ -127,25 +131,19 @@ public final class KeyEngine {
     // ------------------------------------------------------------------ Walk and Hold, and the keyboard itself
 
     private void holdLoop() {
-        long lastOn = -UNPLUG_MS;
+        long keyboard = 0;  // the keyboard that againAt is about (Helper.pluggedAt)
+        long againAt = 0;   // when its first keys are pressed once more, 0 = not needed (yet)
         while (running) {
             try {
                 int gen = State.wakeGen();
-                long now = State.now();
-                if (State.anyOn()) {
-                    lastOn = now;
-                    if (Helper.ok() && !Helper.ready()) {
-                        synchronized (held) { held.clear(); } // a new keyboard has no keys down
-                        if (!Helper.plug()) {
-                            State.idle(gen, 10_000);
-                            continue;
-                        }
+                if (State.anyOn() && Helper.ok() && !Helper.ready()) {
+                    synchronized (held) { held.clear(); } // a new keyboard has no keys down
+                    if (!Helper.plug()) {
+                        State.idle(gen, 10_000);
+                        continue;
                     }
-                } else if (Helper.ready() && now - lastOn >= UNPLUG_MS) {
-                    synchronized (held) { held.clear(); }
-                    Helper.unplug();
-                    continue;
                 }
+                long now = State.now();
 
                 SharedPreferences sp = Prefs.get(ctx);
                 String wait = blocked();
@@ -158,6 +156,14 @@ public final class KeyEngine {
                     if (!Helper.ready()) {
                         held.clear();
                     } else {
+                        boolean again = againAt != 0 && now >= againAt;
+                        if (again) againAt = 0;
+                        if (again && !held.isEmpty() && !want.isEmpty()) {
+                            for (int k : new ArrayList<>(held)) {
+                                if (Helper.up(k)) held.remove(k);
+                            }
+                            Thread.sleep(60);
+                        }
                         for (int k : new ArrayList<>(held)) {
                             if (want.contains(k)) continue;
                             if (Helper.up(k)) held.remove(k); else all = false;
@@ -166,11 +172,15 @@ public final class KeyEngine {
                             if (held.contains(k)) continue;
                             if (Helper.down(k)) held.add(k); else all = false;
                         }
+                        if (keyboard != Helper.pluggedAt && !held.isEmpty()) {
+                            keyboard = Helper.pluggedAt;
+                            againAt = State.now() + AGAIN_MS;
+                        }
                     }
                 }
                 // (turning something on or off wakes this at once; keys chosen on the panel are seen a bit later)
-                long ms = !all ? 100 : State.anyOn() ? 300 : Helper.ready() ? UNPLUG_MS - (now - lastOn) : 60_000;
-                State.idle(gen, Math.max(1, ms));
+                boolean soon = !all || wait != null && Helper.ready() && State.inGame; // the keyboard is almost ready
+                State.idle(gen, !State.anyOn() ? 60_000 : soon ? 50 : 300);
             } catch (InterruptedException e) {
                 break;
             } catch (Throwable e) {

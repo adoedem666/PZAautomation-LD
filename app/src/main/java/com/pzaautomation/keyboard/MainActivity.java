@@ -189,7 +189,7 @@ public class MainActivity extends Activity {
         LinearLayout kc = card(root, 14);
         text(kc, "Walk, Hold, Tap", 16, TXT, true);
         text(kc, "Walk and Hold keep their keys down. Tap presses its keys again and again. A key that is held isn't tapped.\n"
-                + "You can touch the game while they are on. Turn them off before you type in the chat, or the letters end up "
+                + "You can touch the game while they are on. Press \u2715 on the panel before you type in the chat, or the letters end up "
                 + "there.", 12, MUTED, false).setPadding(0, dp(4), 0, 0);
         stepper(kc, "Tap: every", "Time from one tap to the next.", Prefs.AT_EVERY, Prefs.D_AT_EVERY, Prefs.AT_EVERY_STEPS, " ms");
         stepper(kc, "Tap: press length", "How long each tap presses.", Prefs.AT_PRESS, Prefs.D_AT_PRESS, Prefs.AT_PRESS_STEPS, " ms");
@@ -200,8 +200,6 @@ public class MainActivity extends Activity {
         text(adv, "Advanced", 16, TXT, true);
         toggle(adv, "Only press keys in Roblox", "Leave this on. Otherwise the keys also go to other apps, and type letters there.",
                 Prefs.ONLY_GAME, true);
-        toggle(adv, "Virtual keyboard", "Leave this on. Turn it off only if the test above fails or the game doesn't react: "
-                + "then the keys are sent through Android, without a keyboard.", Prefs.KEY_DIRECT, true);
 
         // ---------------------------------------------------------- log
         LinearLayout lg = card(root, 14);
@@ -332,13 +330,13 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (testing != 0) { // it didn't arrive
                     testing = 0;
-                    testResult = ok ? "The test key was pressed, but it didn't arrive. Try again, or turn \"Virtual keyboard\" off "
-                            + "under Advanced" : "The keyboard can't be used. The log says why";
+                    testResult = ok ? "The test key was pressed, but it didn't arrive. Try again" : "The keyboard can't be used. The log "
+                            + "says why";
                     State.log("Test: " + testResult);
                 }
                 refresh();
             });
-            if (!State.anyOn()) Helper.unplug();
+            if (MainService.instance == null) Helper.unplug(); // the panel isn't open, so nobody needs it
         }, "key-test").start();
     }
 
@@ -587,7 +585,6 @@ public class MainActivity extends Activity {
             if (sp.getBoolean(key, def) == on) return; // only updated, not flipped by you
             sp.edit().putBoolean(key, on).apply();
             State.log(name + ": " + (on ? "on" : "off"));
-            if (Prefs.KEY_DIRECT.equals(key)) new Thread(Helper::unplug).start(); // plugged in again the new way when needed
             State.wake();
         });
         r.addView(sw, wrapLp(8));

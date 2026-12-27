@@ -4,11 +4,17 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.hardware.input.InputManager;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.SystemClock;
+import android.view.InputDevice;
+
+import java.util.HashSet;
+import java.util.Set;
 
 import rikka.shizuku.Shizuku;
 
@@ -205,25 +211,54 @@ public final class Helper {
 
     private static final Object PLUG = new Object();
 
-    /** Plug the keyboard in, if it isn't yet. Waits until Android uses it (about 0.2 s). */
+    /** Longest time to wait until Android has found the keyboard. */
+    private static final long LISTED_MS = 4000;
+    /** When Android had found the keyboard (State.now). */
+    static volatile long pluggedAt = 0;
+
+    /**
+     * Plug the keyboard in, if it isn't yet, and wait until Android lists it. A key pressed before that is lost. (1.0 relied on
+     * a signal from Linux that comes after a few ms, long before Android listens. Then the first tap on Hold did nothing.)
+     */
     static boolean plug() {
         synchronized (PLUG) {
             if (ready()) return true;
-            if (!ok()) return false;
-            Answer a = call(KeyService.PLUG, Prefs.get(app).getBoolean(Prefs.KEY_DIRECT, true) ? 1 : 0);
-            char how = a.text.isEmpty() ? 'X' : a.text.charAt(0);
-            String more = a.text.length() > 2 ? a.text.substring(2) : "";
-            plugged = a.ok && how != 'X';
-            if (how == 'K') {
-                State.log("-1".equals(more) ? "Keyboard plugged in, but Android doesn't seem to use it"
-                        : "Keyboard plugged in (" + more + " ms)");
-            } else if (how == 'A') {
-                State.log("Keys are sent through Android, not a keyboard (" + more + ")");
-            } else {
-                State.log("Keys can't be pressed on this phone: " + (more.isEmpty() ? "the helper doesn't answer" : more));
+            IBinder helper = svc;
+            if (helper == null) return false;
+            Set<Integer> before = keyboards(); // one that was just unplugged can still be in the list
+            long start = State.now();
+            Answer a = call(KeyService.PLUG, 0);
+            if (!a.ok) {
+                if (svc == helper) State.log("This phone doesn't allow the virtual keyboard: " + a.text);
+                return false;
             }
-            return plugged;
+            boolean listed = false;
+            while (svc == helper && !listed && State.now() - start < LISTED_MS) {
+                Set<Integer> now = keyboards();
+                now.removeAll(before);
+                listed = !now.isEmpty();
+                if (!listed) SystemClock.sleep(20);
+            }
+            if (svc != helper) return false;
+            pluggedAt = State.now();
+            plugged = true;
+            State.log(listed ? "Keyboard plugged in, Android found it after " + (pluggedAt - start) + " ms"
+                    : "Keyboard plugged in, but Android doesn't list it");
+            return true;
         }
+    }
+
+    /** The ids of our keyboard in Android's list of input devices. */
+    private static Set<Integer> keyboards() {
+        Set<Integer> found = new HashSet<>();
+        try {
+            InputManager im = app.getSystemService(InputManager.class);
+            for (int id : im.getInputDeviceIds()) {
+                InputDevice d = im.getInputDevice(id);
+                if (d != null && KeyService.NAME.equals(d.getName())) found.add(id);
+            }
+        } catch (RuntimeException ignored) { }
+        return found;
     }
 
     /** Lift all keys and unplug the keyboard. */
