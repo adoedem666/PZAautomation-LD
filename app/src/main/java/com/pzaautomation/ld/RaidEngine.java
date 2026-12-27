@@ -3,16 +3,17 @@ package com.pzaautomation.ld;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Raid mode. One round:
- * 1. Raid Again shows (R): everything off, click it, wait until it is gone,
- * 2. wait a moment (the new raid is loading),
- * 3. walk to the middle: hold one key for a set time. No skills until then,
- * 4. turn on what is ticked: Hold, Tap, Enter,
- * 5. after the first bunker press the upgrade key a few times,
- * 6. until Raid Again shows again.
+ * 1. Raid Again shows (green, R): everything off, click it. With friends it turns yellow then ("Ready 1/3"): wait, don't click.
+ *    The button is gone: the raid starts. Wait a moment,
+ * 2. walk to the middle: hold one key for a set time. No skills until then,
+ * 3. fight: Hold, Tap and Enter, as chosen for Raid,
+ * 4. after the first bunker press the upgrade key a few times,
+ * and again when Raid Again shows.
  *
  * The only thing it reads from the screen is the colour under R (MainService looks at it). The rest is time.
  */
@@ -20,7 +21,9 @@ final class RaidEngine {
 
     /** This many looks in a row must agree, so a flicker doesn't count. */
     private static final int SURE = 2;
-    /** Raid Again is still there this long after the click: click again (ms). */
+    /** So many looks in a row must show yellow to end a fight: something yellow may fly by. */
+    private static final int SURE_READY = 5;
+    /** Raid Again is still green this long after the click: click again (ms). */
     private static final int CLICK_AGAIN_MS = 4000;
     /** After this many clicks that did nothing, R is probably not on the button. */
     private static final int STUCK_CLICKS = 3;
@@ -102,92 +105,115 @@ final class RaidEngine {
     private void rounds(int run) throws InterruptedException, Off {
         skillsOff();
         State.raidStatus = "Looking for Raid Again";
-        boolean again = firstLook(run);
-        if (!again) State.raidCount = 1; // you are in a raid already, standing where it starts
+        int from = whereAreYou(run);
         while (true) {
-            if (again) {
+            State.raidFrom = from;
+            if (from == 1) {
                 clickAgain(run);
-                again = waitForRaid(run);
-                if (again) continue;
+                if (waitForStart(run)) continue; // the button is back
             }
-            again = walk(run);
-            if (again) continue;
+            if (from <= 2 && walk(run)) {
+                from = 1;
+                continue;
+            }
             fight(run);
-            again = true;
+            from = 1;
         }
     }
 
-    /** Is Raid Again showing when Raid is turned on? */
-    private boolean firstLook(int run) throws InterruptedException, Off {
+    /** The step to start with: 1 when Raid Again (or Ready) is showing, or else what you answer. */
+    private int whereAreYou(int run) throws InterruptedException, Off {
+        try {
+            while (true) {
+                check(run);
+                if (button(run)) return 1;
+                if (State.raidAnswer > 0) {
+                    State.raidCount = 1; // you are in a raid already
+                    return State.raidAnswer == 1 ? 2 : 3;
+                }
+                boolean ask = State.againRun == run && State.againGone >= 1;
+                if (ask && !State.raidAsks) State.raidStatus = "Where are you now?";
+                State.raidAsks = ask;
+                State.pause(100);
+            }
+        } finally {
+            State.raidAsks = false;
+        }
+    }
+
+    /** Click Raid Again, and wait until the button is gone: then the raid starts. */
+    private void clickAgain(int run) throws InterruptedException, Off {
+        State.raidStep = 1;
+        State.raidUps = -1;
+        State.raidStatus = "Raid Again is showing";
+        rest(run, KEYS_UP_MS);
+        int clicks = 0;
+        boolean ready = false;
+        long clickedAt = 0;
         while (true) {
             check(run);
-            if (seen(run)) return true;
-            if (State.againRun == run && State.againGone >= 1) return false;
-            if (!State.againProblem.isEmpty()) State.raidStatus = State.againProblem;
+            if (State.againGone >= SURE) {
+                State.raidTrouble = false;
+                State.raidCount++;
+                return;
+            }
+            if (State.readySeen >= 1) {
+                // your friends have to press it too
+                State.raidTrouble = false;
+                State.raidStatus = "Waiting for the others";
+                if (!ready) State.log("Ready, waiting for the others");
+                ready = true;
+            } else if (State.againSeen >= SURE && (clicks == 0 || State.now() - clickedAt >= CLICK_AGAIN_MS)) {
+                int[] at = Prefs.R.at(Prefs.get(ctx));
+                if (at == null || !Root.click(at[0], at[1])) {
+                    State.raidTrouble = true;
+                    State.raidStatus = at == null ? "Set the spot of Raid Again first" : "Root isn't ready";
+                    rest(run, 1000);
+                    continue;
+                }
+                clicks++;
+                clickedAt = State.now();
+                ready = false;
+                State.log(clicks == 1 ? "Raid Again seen, clicked" : "Raid Again is still green, clicked again (" + clicks + "x)");
+                State.raidTrouble = clicks >= STUCK_CLICKS;
+                State.raidStatus = State.raidTrouble ? "The click doesn't work. Check the spot of Raid Again" : "Clicked Raid Again";
+            }
             State.pause(100);
         }
     }
 
-    private void clickAgain(int run) throws InterruptedException, Off {
-        int clicks = 0;
-        rest(run, KEYS_UP_MS);
-        while (true) {
-            SharedPreferences sp = Prefs.get(ctx);
-            int[] at = Prefs.R.at(sp);
-            if (at == null || !Root.click(at[0], at[1])) {
-                State.raidTrouble = true;
-                State.raidStatus = at == null ? "R isn't placed yet" : "Root isn't ready";
-                rest(run, 1000);
-                continue;
-            }
-            clicks++;
-            State.log(clicks == 1 ? "Raid Again seen, clicked" : "Raid Again is still there, clicked again (" + clicks + "x)");
-            State.raidTrouble = clicks >= STUCK_CLICKS;
-            State.raidStatus = State.raidTrouble ? "Raid Again doesn't go away. Check R" : "Clicked Raid Again";
-            long until = State.now() + CLICK_AGAIN_MS;
-            while (State.now() < until || !seen(run)) {
-                check(run);
-                if (State.againGone >= SURE) {
-                    State.raidTrouble = false;
-                    State.raidCount++;
-                    return;
-                }
-                State.pause(100);
-            }
-        }
-    }
-
-    /** The new raid is loading. True = Raid Again is showing again. */
-    private boolean waitForRaid(int run) throws InterruptedException, Off {
+    /** The raid is starting. True = the button is back. */
+    private boolean waitForStart(int run) throws InterruptedException, Off {
         SharedPreferences sp = Prefs.get(ctx);
         long from = State.now();
         while (true) {
             check(run);
-            if (seen(run)) return true;
+            if (button(run)) return true;
             long left = from + Prefs.num(sp, Prefs.RAID_WAIT, Prefs.D_RAID_WAIT) - State.now();
             if (left <= 0) return false;
-            State.raidStatus = "Raid " + State.raidCount + " \u00B7 waiting " + (left + 999) / 1000 + " s";
+            State.raidStatus = "Walks in " + (left + 999) / 1000 + " s";
             State.pause(Math.min(100, left));
         }
     }
 
-    /** Hold the key for the set time. run = -1: only a test. True = Raid Again is showing. */
+    /** Hold the key for the set time. run = -1: only a test. True = the button is showing. */
     private boolean walk(int run) throws InterruptedException, Off {
         SharedPreferences sp = Prefs.get(ctx);
         int key = Prefs.num(sp, Prefs.RAID_WALK_KEY, Prefs.D_RAID_WALK_KEY);
         int ms = Prefs.num(sp, Prefs.RAID_WALK, Prefs.D_RAID_WALK);
         if (ms <= 0) return false;
         String what = Keys.name(key) + " for " + Prefs.seconds(ms);
+        if (run >= 0) State.raidStep = 2;
         while (!Root.hold(key)) {
             State.raidStatus = "Root isn't ready";
             rest(run, 500);
         }
         long from = State.now();
         try {
-            if (run >= 0) State.raidStatus = "Raid " + State.raidCount + " \u00B7 walking, " + what;
+            if (run >= 0) State.raidStatus = "Walking to the middle";
             while (true) {
                 check(run);
-                if (run >= 0 && seen(run)) return true;
+                if (run >= 0 && button(run)) return true;
                 long left = from + ms - State.now();
                 if (left <= 0) break;
                 State.pause(Math.min(100, left));
@@ -199,33 +225,36 @@ final class RaidEngine {
         return false;
     }
 
-    /** In the middle: everything that is ticked, and the weapon. Returns when Raid Again shows. */
+    /** In the middle: Hold, Tap, Enter and the weapon. Returns when Raid Again shows. */
     private void fight(int run) throws InterruptedException, Off {
         SharedPreferences sp = Prefs.get(ctx);
         int bunkers = State.bunkers;
-        boolean enter = Prefs.ticked(sp, 0);
-        String doing = plan(sp);
+        boolean enter = Prefs.flag(sp, Prefs.RAID_ENTER, true);
         check(run);
-        if (Prefs.ticked(sp, 2) && !Prefs.keys(sp, Prefs.HOLD_KEYS).isEmpty()) State.setHold(true);
-        if (Prefs.ticked(sp, 3) && !Prefs.keys(sp, Prefs.TAP_KEYS).isEmpty()) State.setTap(true);
+        State.raidStep = 3;
+        State.raidStatus = "Fighting";
+        State.raidUps = enter ? -1 : 0;
+        State.raidKeys = true;
+        if (!Prefs.keys(sp, Prefs.RAID_HOLD).isEmpty()) State.setHold(true);
+        if (!Prefs.keys(sp, Prefs.RAID_TAP).isEmpty()) State.setTap(true);
         if (enter) State.setEnter(true);
         try {
             int done = 0;
             long next = enter ? -1 : State.now(); // with Enter: only once you were in the first bunker
             while (true) {
                 check(run);
-                if (seen(run)) return;
+                if (State.againRun == run && (State.againSeen >= SURE || State.readySeen >= SURE_READY)) return;
                 int times = Prefs.num(sp, Prefs.UP_TIMES, Prefs.D_UP_TIMES);
                 int key = Prefs.num(sp, Prefs.UP_KEY, Prefs.D_UP_KEY);
                 if (next < 0 && State.bunkers != bunkers) next = State.now();
+                if (next >= 0) State.raidUps = Math.min(done, times);
                 if (done < times && next >= 0 && State.now() >= next) {
                     next = State.now() + Prefs.num(sp, Prefs.UP_EVERY, Prefs.D_UP_EVERY);
                     done++;
                     State.log("Raid " + State.raidCount + ": " + Keys.name(key) + " " + done + " of " + times
                             + (keys.press(key) ? "" : " could not be pressed"));
+                    State.raidUps = done;
                 }
-                State.raidStatus = "Raid " + State.raidCount + (doing.isEmpty() ? "" : " \u00B7 " + doing)
-                        + (times == 0 ? "" : " \u00B7 " + Keys.name(key) + " " + Math.min(done, times) + " of " + times);
                 State.pause(100);
             }
         } finally {
@@ -235,19 +264,14 @@ final class RaidEngine {
 
     // ------------------------------------------------------------------ small things
 
-    /** What Raid does in the middle: "Hold Q · Enter F". Empty = nothing is ticked. */
+    /** What Raid does in the middle: "Hold Q \u00B7 Enter F". Empty = nothing is chosen. */
     static String plan(SharedPreferences sp) {
-        StringBuilder sb = new StringBuilder();
-        List<Integer> hold = Prefs.keys(sp, Prefs.HOLD_KEYS), tap = Prefs.keys(sp, Prefs.TAP_KEYS);
-        if (Prefs.ticked(sp, 2) && !hold.isEmpty()) sb.append("Hold ").append(KeyEngine.names(hold));
-        if (Prefs.ticked(sp, 3) && !tap.isEmpty()) {
-            sb.append(sb.length() > 0 ? " \u00B7 " : "").append("Tap ").append(KeyEngine.names(tap));
-        }
-        if (Prefs.ticked(sp, 0)) {
-            sb.append(sb.length() > 0 ? " \u00B7 " : "").append("Enter ")
-                    .append(Keys.name(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY)));
-        }
-        return sb.toString();
+        List<String> out = new ArrayList<>();
+        List<Integer> hold = Prefs.keys(sp, Prefs.RAID_HOLD), tap = Prefs.keys(sp, Prefs.RAID_TAP);
+        if (!hold.isEmpty()) out.add("Hold " + KeyEngine.names(hold));
+        if (!tap.isEmpty()) out.add("Tap " + KeyEngine.names(tap));
+        if (Prefs.flag(sp, Prefs.RAID_ENTER, true)) out.add("Enter " + Keys.name(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY)));
+        return String.join(" \u00B7 ", out);
     }
 
     private static void skillsOff() {
@@ -261,8 +285,9 @@ final class RaidEngine {
         if (!running || (run < 0 ? !testing : !State.raidOn || State.raidRun != run)) throw new Off();
     }
 
-    private static boolean seen(int run) {
-        return State.againRun == run && State.againSeen >= SURE;
+    /** The button is showing: Raid Again or Ready. */
+    private static boolean button(int run) {
+        return State.againRun == run && (State.againSeen >= SURE || State.readySeen >= SURE);
     }
 
     private void rest(int run, long ms) throws InterruptedException, Off {

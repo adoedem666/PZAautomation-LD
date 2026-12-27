@@ -79,7 +79,7 @@ public final class KeyEngine {
                     }
                 }
                 if (State.holdOn) {
-                    List<Integer> k = Prefs.keys(sp, Prefs.HOLD_KEYS);
+                    List<Integer> k = Prefs.keys(sp, State.raidKeys ? Prefs.RAID_HOLD : Prefs.HOLD_KEYS);
                     if (k.isEmpty()) State.holdStatus = "No key yet";
                     else if (!root) State.holdStatus = "Root isn't ready";
                     else {
@@ -139,8 +139,9 @@ public final class KeyEngine {
                 }
                 long start = State.now();
                 SharedPreferences sp = Prefs.get(ctx);
-                List<Integer> keys = Prefs.keys(sp, Prefs.TAP_KEYS);
-                int every = Math.max(10, sp.getInt(Prefs.AT_EVERY, Prefs.D_AT_EVERY));
+                boolean raid = State.raidKeys;
+                List<Integer> keys = Prefs.keys(sp, raid ? Prefs.RAID_TAP : Prefs.TAP_KEYS);
+                int every = Math.max(10, Prefs.num(sp, raid ? Prefs.RAID_TAP_EVERY : Prefs.AT_EVERY, Prefs.D_AT_EVERY));
                 int press = Math.max(1, sp.getInt(Prefs.AT_PRESS, Prefs.D_AT_PRESS));
                 if (keys.isEmpty()) {
                     State.tapStatus = "No key yet";
@@ -153,7 +154,7 @@ public final class KeyEngine {
                     continue;
                 }
                 List<Integer> now = new ArrayList<>();
-                if (sp.getBoolean(Prefs.AT_ALL, false)) {
+                if (Prefs.flag(sp, raid ? Prefs.RAID_TAP_ALL : Prefs.AT_ALL, false)) {
                     now.addAll(keys);
                     State.tapStatus = WORKS_TAP + names(keys) + (keys.size() > 1 ? " together" : "");
                 } else {

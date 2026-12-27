@@ -11,7 +11,7 @@ import android.view.View;
 public class GlyphView extends View {
 
     /** OPEN = arrow down: opens the panel. */
-    public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3, TICK = 4;
+    public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3, SWITCH = 4;
 
     private final int kind, sizePx;
     private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -41,7 +41,7 @@ public class GlyphView extends View {
         invalidate();
     }
 
-    /** TICK: ticked or not. */
+    /** SWITCH: on or off. OPEN: points up instead of down. */
     public void setTicked(boolean on) {
         if (ticked == on) return;
         ticked = on;
@@ -56,13 +56,13 @@ public class GlyphView extends View {
 
     @Override
     protected void onMeasure(int w, int h) {
-        setMeasuredDimension(sizePx, sizePx);
+        setMeasuredDimension(kind == SWITCH ? Math.round(38 * density) : sizePx, sizePx);
     }
 
     @Override
     protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight();
-        if (bg.getColor() >>> 24 != 0) {
+        if (bg.getColor() >>> 24 != 0 && kind != SWITCH) {
             if (round) {
                 c.drawCircle(w / 2f, h / 2f, Math.min(w, h) / 2f, bg);
             } else {
@@ -81,9 +81,10 @@ public class GlyphView extends View {
             case OPEN:
                 // a little above the middle, which looks centred inside a circle
                 path.reset();
-                path.moveTo(w * 0.34f, h * 0.43f);
-                path.lineTo(w * 0.5f, h * 0.59f);
-                path.lineTo(w * 0.66f, h * 0.43f);
+                float side = ticked ? 0.57f : 0.43f;
+                path.moveTo(w * 0.34f, h * side);
+                path.lineTo(w * 0.5f, h * (1.02f - side));
+                path.lineTo(w * 0.66f, h * side);
                 c.drawPath(path, fg);
                 break;
             case GRIP:
@@ -96,25 +97,14 @@ public class GlyphView extends View {
                     c.drawCircle(w * 0.6f, y, r, dot);
                 }
                 break;
-            case TICK:
-                float half = 8 * density, cx = w / 2f, cy = h / 2f;
-                Paint box = new Paint(Paint.ANTI_ALIAS_FLAG);
-                box.setColor(fg.getColor());
-                box.setStyle(ticked ? Paint.Style.FILL_AND_STROKE : Paint.Style.STROKE);
-                box.setStrokeWidth(1.5f * density);
-                rect.set(cx - half, cy - half, cx + half, cy + half);
-                c.drawRoundRect(rect, 4 * density, 4 * density, box);
-                if (!ticked) break;
-                box.setStyle(Paint.Style.STROKE);
-                box.setColor(0xFF1B1B1B);
-                box.setStrokeWidth(2.2f * density);
-                box.setStrokeCap(Paint.Cap.ROUND);
-                box.setStrokeJoin(Paint.Join.ROUND);
-                path.reset();
-                path.moveTo(cx - half * 0.5f, cy + half * 0.05f);
-                path.lineTo(cx - half * 0.1f, cy + half * 0.45f);
-                path.lineTo(cx + half * 0.55f, cy - half * 0.4f);
-                c.drawPath(path, box);
+            case SWITCH:
+                float th = 10 * density, tw = 18 * density;
+                Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+                track.setColor(ticked ? 0xFF43A047 : 0xFF555555);
+                rect.set(w / 2f - tw, h / 2f - th, w / 2f + tw, h / 2f + th);
+                c.drawRoundRect(rect, th, th, track);
+                track.setColor(fg.getColor());
+                c.drawCircle(w / 2f + (ticked ? tw - th : th - tw), h / 2f, th - 2 * density, track);
                 break;
             default:
                 break;

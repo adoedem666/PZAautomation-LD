@@ -22,10 +22,22 @@ public final class State {
     /** How often Enter got you into a bunker (the colour went away after a press). */
     public static volatile int bunkers = 0;
 
+    /** Hold and Tap use the keys of Raid (true) or those of Normal. Set before they are turned on. */
+    public static volatile boolean raidKeys = false;
+
     // Raid mode (see RaidEngine). While it is on, it turns Hold, Tap and Enter on and off by itself.
     public static volatile boolean raidOn = false;
     public static volatile String raidStatus = "";
-    /** Raid is on, but clicking Raid Again doesn't work. */
+    /** What Raid is doing: 0 = nothing yet, 1 = Raid Again and waiting, 2 = walking, 3 = fighting (and upgrading). */
+    public static volatile int raidStep = 0;
+    /** The first step of this round (it can start later when you were in a raid already). */
+    public static volatile int raidFrom = 1;
+    /** Upgrading: presses in this round, or -1 while it waits for the first bunker. */
+    public static volatile int raidUps = -1;
+    /** Raid doesn't know where you are and asks. Your answer: 1 = where the raid starts, 2 = in the middle, 0 = none yet. */
+    public static volatile boolean raidAsks = false;
+    public static volatile int raidAnswer = 0;
+    /** Raid is on, but something doesn't work: raidStatus says what. */
     public static volatile boolean raidTrouble = false;
     /** The raids since Raid was turned on. */
     public static volatile int raidCount = 0;
@@ -35,8 +47,8 @@ public final class State {
     // Raid Again (R), looked at about twice a second while Raid is on (MainService does that)
     /** For which raidRun the looks below count. */
     public static volatile int againRun = 0;
-    /** Looks in a row that showed Raid Again, and looks in a row that didn't. */
-    public static volatile int againSeen = 0, againGone = 0;
+    /** Looks in a row that showed Raid Again (green), Ready 1/3 (yellow), or neither. */
+    public static volatile int againSeen = 0, readySeen = 0, againGone = 0;
     /** Why R can't be looked at, or "". */
     public static volatile String againProblem = "";
 
@@ -110,7 +122,10 @@ public final class State {
     public static void setRaid(boolean on) {
         if (raidOn == on) return;
         raidStatus = "";
-        raidTrouble = false;
+        raidTrouble = raidAsks = false;
+        raidStep = raidAnswer = 0;
+        raidFrom = 1;
+        raidUps = -1;
         againProblem = "";
         if (on) {
             raidCount = 0;
@@ -118,6 +133,12 @@ public final class State {
         }
         raidOn = on;
         log("Raid " + (on ? "on" : "off"));
+        wake();
+    }
+
+    /** Your answer to "Where are you now?": 1 = where the raid starts, 2 = in the middle. */
+    public static void answerRaid(int where) {
+        raidAnswer = where;
         wake();
     }
 

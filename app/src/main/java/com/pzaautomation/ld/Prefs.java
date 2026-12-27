@@ -31,12 +31,25 @@ public final class Prefs {
     /** Settings from older versions. */
     private static void migrate(SharedPreferences sp) {
         int from = sp.getInt(SCHEMA, 0);
-        if (from >= 2) return;
-        SharedPreferences.Editor e = sp.edit().putInt(SCHEMA, 2);
-        // 1.4.0 has a hotkey. When its key was already used for something else, the hotkey starts off.
-        boolean used = sp.getInt(ENTER_KEY, D_ENTER_KEY) == D_HOTKEY;
-        for (String list : new String[] { WALK_KEYS, HOLD_KEYS, TAP_KEYS }) used |= keys(sp, 1, list).contains(D_HOTKEY);
-        if (used) e.putBoolean(HOTKEY_ON, false);
+        if (from >= 3) return;
+        SharedPreferences.Editor e = sp.edit().putInt(SCHEMA, 3);
+        if (from < 2) {
+            // 1.4.0 has a hotkey. When its key was already used for something else, the hotkey starts off.
+            boolean used = sp.getInt(ENTER_KEY, D_ENTER_KEY) == D_HOTKEY;
+            for (String list : new String[] { WALK_KEYS, HOLD_KEYS, TAP_KEYS }) used |= keys(sp, 1, list).contains(D_HOTKEY);
+            if (used) e.putBoolean(HOTKEY_ON, false);
+        }
+        // Since 1.4.1 Raid has its own keys and presets. It starts with a copy of what it used before: what was ticked.
+        for (int p = 1; p <= PRESETS; p++) {
+            for (int i = 2; i <= 3; i++) {
+                String old = sp.getString(slot(p, i == 2 ? HOLD_KEYS : TAP_KEYS), "");
+                if (!old.isEmpty() && sp.getBoolean(slot(p, TICKS[i]), i == 2)) e.putString(slot(p, i == 2 ? RAID_HOLD : RAID_TAP), old);
+            }
+            if (!sp.getBoolean(slot(p, TICKS[0]), true)) e.putBoolean(slot(p, RAID_ENTER), false);
+            if (sp.contains(AT_EVERY)) e.putInt(slot(p, RAID_TAP_EVERY), sp.getInt(AT_EVERY, D_AT_EVERY));
+            if (sp.getBoolean(AT_ALL, false)) e.putBoolean(slot(p, RAID_TAP_ALL), true);
+        }
+        if (sp.contains(PRESET)) e.putInt(RAID_PRESET, sp.getInt(PRESET, 1));
         if (from >= 1) {
             e.apply();
             return;
@@ -56,25 +69,28 @@ public final class Prefs {
     }
 
     // ------------------------------------------------------------------ presets
-    public static final String PRESET = "preset";
+    /** The chosen preset of Normal, and the one of Raid. They have nothing to do with each other. */
+    public static final String PRESET = "preset", RAID_PRESET = "raid_preset";
     public static final int PRESETS = 3;
 
-    /** 1, 2 or 3. */
-    public static int preset(SharedPreferences sp) {
-        return Math.max(1, Math.min(PRESETS, sp.getInt(PRESET, 1)));
+    /** 1, 2 or 3. which: PRESET or RAID_PRESET. */
+    public static int preset(SharedPreferences sp, String which) {
+        return Math.max(1, Math.min(PRESETS, sp.getInt(which, 1)));
     }
 
     /**
-     * The name under which a setting is saved now. Every preset has its own keys, ticks and raid times. Preset 1 uses the
-     * plain names, so the keys from before 1.4.0 are Preset 1.
+     * The name under which a setting is saved now. Every preset has its own keys and more. Preset 1 uses the plain names,
+     * so the keys from before 1.4.0 are Preset 1.
      */
-    public static String slot(SharedPreferences sp, String key) { return slot(preset(sp), key); }
-
-    public static String slot(int p, String key) {
-        return p == 1 || !PER_PRESET.contains(key) ? key : key + "@" + p;
+    public static String slot(SharedPreferences sp, String key) {
+        return slot(preset(sp, OF_RAID.contains(key) ? RAID_PRESET : PRESET), key);
     }
 
-    /** The tick on a card: the hotkey turns it on and off, and Raid uses it in the middle. Enter, Walk, Hold, Tap. */
+    public static String slot(int p, String key) {
+        return p == 1 || !OF_NORMAL.contains(key) && !OF_RAID.contains(key) ? key : key + "@" + p;
+    }
+
+    /** Does the hotkey turn this card on and off? Enter, Walk, Hold, Tap. */
     private static final String[] TICKS = { "tick_enter", "tick_walk", "tick_hold", "tick_tap" };
 
     public static boolean ticked(SharedPreferences sp, int i) {
@@ -86,7 +102,7 @@ public final class Prefs {
     }
 
     // ------------------------------------------------------------------ hotkey
-    /** One key that turns everything ticked on and off (Android key code). In Raid mode it turns Raid on and off. */
+    /** One key that turns the chosen cards on and off (Android key code). In Raid mode it turns Raid on and off. */
     public static final String HOTKEY = "hotkey", HOTKEY_ON = "hotkey_on";
     public static final int D_HOTKEY = KeyEvent.KEYCODE_0;
 
@@ -128,13 +144,18 @@ public final class Prefs {
 
     /** E: on the Enter Bunker button. */
     public static final Spot E = new Spot("E", "Enter Bunker", "enter", 0x20C638, 0.4f, 0.75f);
-    /** R: on the Raid Again button. Raid also clicks there. */
-    public static final Spot R = new Spot("R", "Raid Again", "again", 0x21C638, 0.64f, 0.88f);
+    /** R: on the Raid Again button. Raid also clicks there. (After a win the button is a little lower than after a loss.) */
+    public static final Spot R = new Spot("R", "Raid Again", "again", 0x21C638, 0.64f, 0.9f);
+    /** The same button after you pressed it with friends: "Ready 1/3". */
+    public static final int READY_COLOR = 0xF8CA00;
 
     // ------------------------------------------------------------------ Raid
     /** The panel shows Raid instead of Enter, Walk, Hold and Tap. */
     public static final String RAID_MODE = "raid_mode";
-    /** From Raid Again disappearing to walking (ms). */
+    /** In the middle: the keys that are held, the keys that are tapped, how fast, and whether Enter is used. */
+    public static final String RAID_HOLD = "raid_hold", RAID_TAP = "raid_tap", RAID_ENTER = "raid_enter";
+    public static final String RAID_TAP_EVERY = "raid_tap_every", RAID_TAP_ALL = "raid_tap_all";
+    /** From the button (Raid Again or Ready) disappearing to walking (ms). */
     public static final String RAID_WAIT = "raid_wait";
     public static final int D_RAID_WAIT = 3000;
     public static final int[] RAID_WAIT_STEPS = { 0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 5000, 6000, 7000, 8000,
@@ -194,19 +215,25 @@ public final class Prefs {
     public static final String WALK_KEYS = "walk_keys", HOLD_KEYS = "hold_keys", TAP_KEYS = "tap_keys";
     public static final int MAX_WALK = 4, MAX_HOLD = 5, MAX_TAP = 5;
 
-    /** The settings that every preset has for itself. */
-    private static final Set<String> PER_PRESET = new HashSet<>(Arrays.asList(WALK_KEYS, HOLD_KEYS, TAP_KEYS,
-            TICKS[0], TICKS[1], TICKS[2], TICKS[3], RAID_WAIT, RAID_WALK_KEY, RAID_WALK, UP_KEY, UP_TIMES, UP_EVERY));
+    /** The settings that every preset of Normal has for itself, and those of every preset of Raid. */
+    private static final Set<String> OF_NORMAL = new HashSet<>(Arrays.asList(WALK_KEYS, HOLD_KEYS, TAP_KEYS,
+            TICKS[0], TICKS[1], TICKS[2], TICKS[3]));
+    private static final Set<String> OF_RAID = new HashSet<>(Arrays.asList(RAID_HOLD, RAID_TAP, RAID_ENTER, RAID_TAP_EVERY,
+            RAID_TAP_ALL, RAID_WAIT, RAID_WALK_KEY, RAID_WALK, UP_KEY, UP_TIMES, UP_EVERY));
 
     public static int maxKeys(String listKey) {
-        return WALK_KEYS.equals(listKey) ? MAX_WALK : (HOLD_KEYS.equals(listKey) ? MAX_HOLD : MAX_TAP);
+        return WALK_KEYS.equals(listKey) ? MAX_WALK : HOLD_KEYS.equals(listKey) || RAID_HOLD.equals(listKey) ? MAX_HOLD : MAX_TAP;
     }
 
-    public static List<Integer> keys(SharedPreferences sp, String listKey) { return keys(sp, preset(sp), listKey); }
+    public static List<Integer> keys(SharedPreferences sp, String listKey) { return parse(listKey, slot(sp, listKey), sp); }
 
     public static List<Integer> keys(SharedPreferences sp, int preset, String listKey) {
+        return parse(listKey, slot(preset, listKey), sp);
+    }
+
+    private static List<Integer> parse(String listKey, String name, SharedPreferences sp) {
         String def = WALK_KEYS.equals(listKey) ? String.valueOf(KeyEvent.KEYCODE_W) : "";
-        String s = sp.getString(slot(preset, listKey), def);
+        String s = sp.getString(name, def);
         List<Integer> out = new ArrayList<>();
         if (s == null || s.isEmpty()) return out;
         for (String p : s.split(",")) {
@@ -249,6 +276,8 @@ public final class Prefs {
 
     /** A setting of the chosen preset (or one that all presets share). */
     public static int num(SharedPreferences sp, String key, int def) { return sp.getInt(slot(sp, key), def); }
+
+    public static boolean flag(SharedPreferences sp, String key, boolean def) { return sp.getBoolean(slot(sp, key), def); }
 
     /** Seconds for the panel: "3 s", "2.1 s". */
     public static String seconds(int ms) {
