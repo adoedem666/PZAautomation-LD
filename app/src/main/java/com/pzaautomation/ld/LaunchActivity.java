@@ -12,7 +12,7 @@ import android.widget.Toast;
  */
 public class LaunchActivity extends Activity {
 
-    public static final String EXTRA_START_ENTER = "start_enter";
+    public static final String EXTRA_START_ENTER = "start_enter", EXTRA_START_RAID = "start_raid";
     private static final int REQ = 3001;
 
     @Override
@@ -33,7 +33,8 @@ public class LaunchActivity extends Activity {
 
     private Intent base() {
         return new Intent(this, MainService.class)
-                .putExtra(MainService.EXTRA_START_ENTER, getIntent().getBooleanExtra(EXTRA_START_ENTER, false));
+                .putExtra(MainService.EXTRA_START_ENTER, getIntent().getBooleanExtra(EXTRA_START_ENTER, false))
+                .putExtra(MainService.EXTRA_START_RAID, getIntent().getBooleanExtra(EXTRA_START_RAID, false));
     }
 
     private void requestCapture() {
@@ -57,7 +58,7 @@ public class LaunchActivity extends Activity {
                 i.putExtra(MainService.EXTRA_CODE, resultCode);
                 i.putExtra(MainService.EXTRA_DATA, data);
             } else {
-                Toast.makeText(this, "Screen capture was not allowed. Walk, Hold and Tap work, Enter doesn't.",
+                Toast.makeText(this, "Screen capture was not allowed. Walk, Hold and Tap work, Enter and Raid don't.",
                         Toast.LENGTH_LONG).show();
             }
             startForegroundService(i);

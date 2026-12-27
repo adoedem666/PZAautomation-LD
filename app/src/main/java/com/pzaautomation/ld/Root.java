@@ -1,6 +1,7 @@
 package com.pzaautomation.ld;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -54,6 +55,7 @@ public final class Root {
             boolean got = ready.await(20, TimeUnit.SECONDS) && State.helperOk;
             if (got) {
                 setMode(Prefs.get(c).getBoolean(Prefs.KEY_DIRECT, true));
+                setHotkey(Prefs.get(c));
             } else {
                 State.helperInfo = "not available or refused";
                 State.log("Root isn't available. Turn on root in LDPlayer's settings and allow it.");
@@ -96,6 +98,15 @@ public final class Root {
                     State.log("Keys are sent " + (e ? "straight into the keyboard" : "through Android"));
                 } else if (line.startsWith("AGAIN")) {
                     pressedAgain(line.substring(5).trim());
+                } else if (line.equals("ALT")) {
+                    State.log("Alt: the keys of Walk and Hold were pressed again");
+                } else if (line.equals("HOTKEY")) {
+                    MainService s = MainService.instance;
+                    if (s != null) s.onHotkey();
+                } else if (line.startsWith("LEARNED")) {
+                    try {
+                        State.learnedKey = Integer.parseInt(line.substring(7).trim());
+                    } catch (NumberFormatException ignored) { }
                 } else if (line.startsWith("ERR")) {
                     State.log("Root helper: " + line);
                     if (!State.helperOk) ready.countDown();
@@ -168,7 +179,21 @@ public final class Root {
         if (ok()) send("M " + (direct ? "E" : "A"));
     }
 
+    /** Tell the helper which key is the hotkey. */
+    public static void setHotkey(SharedPreferences sp) {
+        if (ok()) send("H " + (sp.getBoolean(Prefs.HOTKEY_ON, true) ? Keys.linux(sp.getInt(Prefs.HOTKEY, Prefs.D_HOTKEY)) : 0));
+    }
+
+    /** The next key you press is put into State.learnedKey (or stop waiting for it). */
+    public static boolean learn(boolean on) { return ok() && send("L " + (on ? 1 : 0)); }
+
+    /** Click there (screen position). */
+    public static boolean click(int x, int y) { return ok() && send("C " + x + " " + y); }
+
     public static boolean down(int code) { return ok() && send("D " + code); }
+
+    /** Press a key that stays down for Walk or Hold: it is pressed again after Alt. */
+    public static boolean hold(int code) { return ok() && send("K " + code); }
 
     public static boolean up(int code) { return ok() && send("U " + code); }
 

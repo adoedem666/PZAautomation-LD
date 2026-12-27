@@ -22,6 +22,24 @@ public final class Keys {
                     KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_DEL },
     };
 
+    /** Keys that can be the hotkey too, but that the app doesn't press itself. */
+    private static final int[] MORE = {
+            KeyEvent.KEYCODE_F1, KeyEvent.KEYCODE_F2, KeyEvent.KEYCODE_F3, KeyEvent.KEYCODE_F4, KeyEvent.KEYCODE_F5,
+            KeyEvent.KEYCODE_F6, KeyEvent.KEYCODE_F7, KeyEvent.KEYCODE_F8, KeyEvent.KEYCODE_F9, KeyEvent.KEYCODE_F10,
+            KeyEvent.KEYCODE_F11, KeyEvent.KEYCODE_F12, KeyEvent.KEYCODE_GRAVE, KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_EQUALS,
+            KeyEvent.KEYCODE_LEFT_BRACKET, KeyEvent.KEYCODE_RIGHT_BRACKET, KeyEvent.KEYCODE_BACKSLASH,
+            KeyEvent.KEYCODE_SEMICOLON, KeyEvent.KEYCODE_APOSTROPHE, KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_PERIOD,
+            KeyEvent.KEYCODE_SLASH, KeyEvent.KEYCODE_INSERT, KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.KEYCODE_PAGE_UP,
+            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END,
+    };
+
+    /** The Android key of a Linux key code, or 0 when it isn't one of ours. */
+    public static int android(int linux) {
+        for (int[] row : ROWS) for (int k : row) if (linux(k) == linux) return k;
+        for (int k : MORE) if (linux(k) == linux) return k;
+        return 0;
+    }
+
     /** The Linux key code of an Android key, for writing straight into the keyboard device. */
     public static int linux(int code) {
         switch (code) {
@@ -73,6 +91,35 @@ public final class Keys {
             case KeyEvent.KEYCODE_DPAD_DOWN: return 108;
             case KeyEvent.KEYCODE_DPAD_LEFT: return 105;
             case KeyEvent.KEYCODE_DPAD_RIGHT: return 106;
+            case KeyEvent.KEYCODE_F1: return 59;
+            case KeyEvent.KEYCODE_F2: return 60;
+            case KeyEvent.KEYCODE_F3: return 61;
+            case KeyEvent.KEYCODE_F4: return 62;
+            case KeyEvent.KEYCODE_F5: return 63;
+            case KeyEvent.KEYCODE_F6: return 64;
+            case KeyEvent.KEYCODE_F7: return 65;
+            case KeyEvent.KEYCODE_F8: return 66;
+            case KeyEvent.KEYCODE_F9: return 67;
+            case KeyEvent.KEYCODE_F10: return 68;
+            case KeyEvent.KEYCODE_F11: return 87;
+            case KeyEvent.KEYCODE_F12: return 88;
+            case KeyEvent.KEYCODE_GRAVE: return 41;
+            case KeyEvent.KEYCODE_MINUS: return 12;
+            case KeyEvent.KEYCODE_EQUALS: return 13;
+            case KeyEvent.KEYCODE_LEFT_BRACKET: return 26;
+            case KeyEvent.KEYCODE_RIGHT_BRACKET: return 27;
+            case KeyEvent.KEYCODE_BACKSLASH: return 43;
+            case KeyEvent.KEYCODE_SEMICOLON: return 39;
+            case KeyEvent.KEYCODE_APOSTROPHE: return 40;
+            case KeyEvent.KEYCODE_COMMA: return 51;
+            case KeyEvent.KEYCODE_PERIOD: return 52;
+            case KeyEvent.KEYCODE_SLASH: return 53;
+            case KeyEvent.KEYCODE_INSERT: return 110;
+            case KeyEvent.KEYCODE_FORWARD_DEL: return 111;
+            case KeyEvent.KEYCODE_PAGE_UP: return 104;
+            case KeyEvent.KEYCODE_PAGE_DOWN: return 109;
+            case KeyEvent.KEYCODE_MOVE_HOME: return 102;
+            case KeyEvent.KEYCODE_MOVE_END: return 107;
             default: return 0;
         }
     }
@@ -91,6 +138,22 @@ public final class Keys {
             case KeyEvent.KEYCODE_DPAD_RIGHT: return "\u2192";
             case KeyEvent.KEYCODE_ESCAPE: return "Esc";
             case KeyEvent.KEYCODE_DEL: return "Bksp";
+            case KeyEvent.KEYCODE_GRAVE: return "`";
+            case KeyEvent.KEYCODE_MINUS: return "-";
+            case KeyEvent.KEYCODE_EQUALS: return "=";
+            case KeyEvent.KEYCODE_LEFT_BRACKET: return "[";
+            case KeyEvent.KEYCODE_RIGHT_BRACKET: return "]";
+            case KeyEvent.KEYCODE_BACKSLASH: return "\\";
+            case KeyEvent.KEYCODE_SEMICOLON: return ";";
+            case KeyEvent.KEYCODE_APOSTROPHE: return "'";
+            case KeyEvent.KEYCODE_COMMA: return ",";
+            case KeyEvent.KEYCODE_PERIOD: return ".";
+            case KeyEvent.KEYCODE_SLASH: return "/";
+            case KeyEvent.KEYCODE_FORWARD_DEL: return "Del";
+            case KeyEvent.KEYCODE_PAGE_UP: return "PgUp";
+            case KeyEvent.KEYCODE_PAGE_DOWN: return "PgDn";
+            case KeyEvent.KEYCODE_MOVE_HOME: return "Home";
+            case KeyEvent.KEYCODE_MOVE_END: return "End";
             default:
                 String s = KeyEvent.keyCodeToString(code);
                 return s.startsWith("KEYCODE_") ? s.substring(8) : s;

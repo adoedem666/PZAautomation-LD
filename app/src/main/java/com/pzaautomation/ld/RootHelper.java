@@ -6,6 +6,7 @@ import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 
 import java.io.BufferedReader;
 import java.io.FileInputStream;
@@ -17,21 +18,32 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.Timer;
+import java.util.TimerTask;
 
 /**
  * A small program that runs as ROOT (through su and app_process), not as part of the app.
  * It reads commands from stdin, one per line:
  *   D <code>   press a key (it stays down until U)
+ *   K <code>   the same, for a key that Walk or Hold keeps down
  *   U <code>   lift a key
  *   R          lift all keys
  *   M E|A      how to send keys: E = straight into the keyboard device (/dev/input), A = through Android
+ *   C <x> <y>  click there
+ *   H <linux>  the hotkey (0 = none) -> answers "HOTKEY" every time you press it
+ *   L 1|0      learn: the next key you press is answered with "LEARNED <code>"
  *   P          are you there -> answers "PONG"
  * When stdin closes (the app stopped), it lifts all keys and ends.
  *
  * When you press and release a key that the app holds (W while Walk is on), the game thinks it is up. So this program also
  * reads the keyboards and presses the key again at once (and answers "AGAIN <code>").
+ *
+ * And when you press or let go of Alt, the game forgets the keys that are down, although nobody lifted them. Then the keys of
+ * Walk and Hold are lifted and pressed again (and it answers "ALT").
  */
 public final class RootHelper {
     private RootHelper() { }
@@ -52,6 +64,19 @@ public final class RootHelper {
     private static final Map<Integer, Long> held = new HashMap<>();
     /** When this program last lifted a key. */
     private static long ownUpAt = -1000;
+    /** When this program last pressed a key (Linux code), so its own presses aren't taken for yours. */
+    private static final Map<Integer, Long> ownDownAt = new HashMap<>();
+    /** The keys that Walk and Hold keep down. */
+    private static final Set<Integer> keep = new HashSet<>();
+
+    private static final int ALT_LEFT = 56, ALT_RIGHT = 100;
+    /** The game gets this long to deal with Alt before the keys are pressed again (ms). */
+    private static final long AFTER_ALT = 80;
+    private static final Timer later = new Timer("later", true);
+    /** Linux code of the hotkey, 0 = none. */
+    private static volatile int hotkey = 0;
+    private static long hotkeyAt = -1000;
+    private static volatile boolean learning = false;
 
     public static void main(String[] args) {
         String devName = "?";
@@ -99,9 +124,16 @@ public final class RootHelper {
                             useEv = want && ev != null;
                         }
                         out("MODE " + (useEv ? "E" : "A"));
-                    } else if (c == 'D' || c == 'U') {
+                    } else if (c == 'C') {
+                        String[] p = line.split(" ");
+                        click(Float.parseFloat(p[1]), Float.parseFloat(p[2]));
+                    } else if (c == 'H') {
+                        hotkey = Integer.parseInt(line.substring(1).trim());
+                    } else if (c == 'L') {
+                        learning = line.endsWith("1");
+                    } else if (c == 'D' || c == 'K' || c == 'U') {
                         int code = Integer.parseInt(line.substring(1).trim());
-                        if (c == 'D') down(code); else up(code);
+                        if (c == 'U') up(code); else down(code, c == 'K');
                     }
                 } catch (Throwable e) {
                     out("ERR " + e);
@@ -206,6 +238,7 @@ public final class RootHelper {
         evBB.putShort((short) 1).putShort((short) lx).putInt(down ? 1 : 0); // EV_KEY
         evBB.position(evSize * 2 - 8);
         evBB.putShort((short) 0).putShort((short) 0).putInt(0);            // EV_SYN / SYN_REPORT
+        if (down) ownDownAt.put(lx, SystemClock.uptimeMillis());
         // one write, so key and SYN always arrive together
         ev.write(evBuf);
     }
@@ -217,6 +250,42 @@ public final class RootHelper {
         inject.invoke(im, e, 0); // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
     }
 
+    // ------------------------------------------------------------------ clicking
+
+    /** Click like "input tap" does: for the game it is a finger, just like a mouse click in LDPlayer. */
+    private static void click(float x, float y) throws Exception {
+        if (inject == null) throw new Exception("clicking isn't possible");
+        int touch = 0;
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d != null && d.supportsSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+                touch = id;
+                break;
+            }
+        }
+        final int device = touch;
+        final long t = SystemClock.uptimeMillis();
+        finger(MotionEvent.ACTION_DOWN, t, x, y, device);
+        later.schedule(new TimerTask() {
+            @Override public void run() {
+                try {
+                    finger(MotionEvent.ACTION_UP, t, x, y, device);
+                } catch (Throwable e) {
+                    out("ERR click: " + e);
+                }
+            }
+        }, 80);
+    }
+
+    private static void finger(int action, long downTime, float x, float y, int device) throws Exception {
+        MotionEvent e = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y,
+                action == MotionEvent.ACTION_DOWN ? 1f : 0f, 1f, 0, 1f, 1f, device, 0);
+        e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        inject.invoke(im, e, 0);
+    }
+
+    // ------------------------------------------------------------------ your keyboard
+
     /** Read one keyboard. This thread sleeps until a key is pressed or released. */
     private static void watch(String path) {
         try (FileInputStream in = new FileInputStream(path)) {
@@ -226,11 +295,59 @@ public final class RootHelper {
             while ((n = in.read(b)) > 0) {
                 for (int i = 0; i + evSize <= n; i += evSize) {
                     int p = i + evSize - 8; // {type, code, value} are at the end of every event
-                    if (bb.getShort(p) == 1 && bb.getInt(p + 4) == 0) lifted(bb.getShort(p + 2) & 0xFFFF, path.equals(evPath));
+                    if (bb.getShort(p) == 1) event(bb.getShort(p + 2) & 0xFFFF, bb.getInt(p + 4), path.equals(evPath));
                 }
             }
         } catch (Throwable e) {
             out("ERR read " + path + ": " + e);
+        }
+    }
+
+    /** A key on a keyboard. value: 1 = pressed, 0 = lifted, 2 = repeated. same: the keyboard this program writes into. */
+    private static synchronized void event(int linux, int value, boolean same) {
+        long now = SystemClock.uptimeMillis();
+        if (value == 0) lifted(linux, same);
+        if (value > 1) return;
+        if (linux == ALT_LEFT || linux == ALT_RIGHT) {
+            later.schedule(new TimerTask() {
+                @Override public void run() { pressKeptAgain(); }
+            }, AFTER_ALT);
+        }
+        if (value == 0) return;
+        Long mine = ownDownAt.get(linux);
+        if (same && useEv && mine != null && now - mine < 100) return; // pressed by this program, not by you
+        if (learning) {
+            int code = Keys.android(linux);
+            if (code == 0) return;
+            learning = false;
+            out("LEARNED " + code);
+        } else if (linux == hotkey && now - hotkeyAt > 150) { // (one press can arrive on two keyboards)
+            hotkeyAt = now;
+            out("HOTKEY");
+        }
+    }
+
+    /** Lift the keys of Walk and Hold and press them again: the game doesn't know anymore that they are down. */
+    private static synchronized void pressKeptAgain() {
+        List<Integer> codes = new ArrayList<>();
+        // (not Alt itself when Hold presses it: that would start this again and again)
+        for (int c : keep) if (held.containsKey(c) && c != KeyEvent.KEYCODE_ALT_LEFT) codes.add(c);
+        if (codes.isEmpty()) return;
+        try {
+            long t = SystemClock.uptimeMillis();
+            for (int c : codes) {
+                ownUpAt = SystemClock.uptimeMillis();
+                if (useEv) sendEv(c, false); else sendAndroid(KeyEvent.ACTION_UP, c, held.get(c));
+            }
+            SystemClock.sleep(20); // so the game surely sees them up
+            for (int c : codes) {
+                ownUpAt = SystemClock.uptimeMillis();
+                if (useEv) sendEv(c, true); else sendAndroid(KeyEvent.ACTION_DOWN, c, t);
+                held.put(c, t);
+            }
+            out("ALT");
+        } catch (Throwable e) {
+            out("ERR " + e);
         }
     }
 
@@ -260,7 +377,8 @@ public final class RootHelper {
         }
     }
 
-    private static synchronized void down(int code) throws Exception {
+    private static synchronized void down(int code, boolean keepIt) throws Exception {
+        if (keepIt) keep.add(code);
         if (held.containsKey(code)) return;
         long t = SystemClock.uptimeMillis();
         if (useEv) sendEv(code, true); else sendAndroid(KeyEvent.ACTION_DOWN, code, t);
@@ -269,6 +387,7 @@ public final class RootHelper {
 
     private static synchronized void up(int code) throws Exception {
         Long t = held.remove(code);
+        keep.remove(code);
         ownUpAt = SystemClock.uptimeMillis();
         if (useEv) sendEv(code, false);
         else sendAndroid(KeyEvent.ACTION_UP, code, t != null ? t : SystemClock.uptimeMillis());

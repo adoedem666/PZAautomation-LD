@@ -50,7 +50,7 @@ public final class KeyEngine {
         }
     }
 
-    private static String names(List<Integer> keys) {
+    static String names(List<Integer> keys) {
         StringBuilder sb = new StringBuilder();
         for (int k : keys) {
             if (sb.length() > 0) sb.append(' ');
@@ -97,7 +97,7 @@ public final class KeyEngine {
                             if (!want.contains(k) && Root.up(k)) held.remove(k);
                         }
                         for (int k : want) {
-                            if (!held.contains(k) && Root.down(k)) held.add(k);
+                            if (!held.contains(k) && Root.hold(k)) held.add(k);
                         }
                     }
                     busy = !held.isEmpty();
@@ -198,6 +198,17 @@ public final class KeyEngine {
 
     /** When the Enter key last went down and up (State.now), for the log. */
     public volatile long lastDownAt, lastUpAt;
+
+    /** Press a key once, for Raid's weapon upgrade (returns after 100 ms). */
+    public boolean press(int code) throws InterruptedException {
+        if (!Root.ok() || isHeld(code) || !Root.down(code)) return false;
+        try {
+            Thread.sleep(100);
+        } finally {
+            release(code);
+        }
+        return true;
+    }
 
     /** Press once, for "Test the Enter key". */
     public void testKey(int code) {

@@ -11,7 +11,7 @@ import android.view.View;
 public class GlyphView extends View {
 
     /** OPEN = arrow down: opens the panel. */
-    public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3;
+    public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3, TICK = 4;
 
     private final int kind, sizePx;
     private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -19,7 +19,7 @@ public class GlyphView extends View {
     private final RectF rect = new RectF();
     private final Path path = new Path();
     private final float density;
-    private boolean round = false;
+    private boolean round = false, ticked = false;
 
     public GlyphView(Context c, int kind, int color, int bgColor, float sizeDp) {
         super(c);
@@ -38,6 +38,13 @@ public class GlyphView extends View {
     /** A circle behind it instead of a rounded square. */
     public void setRound(boolean r) {
         round = r;
+        invalidate();
+    }
+
+    /** TICK: ticked or not. */
+    public void setTicked(boolean on) {
+        if (ticked == on) return;
+        ticked = on;
         invalidate();
     }
 
@@ -88,6 +95,26 @@ public class GlyphView extends View {
                     c.drawCircle(w * 0.4f, y, r, dot);
                     c.drawCircle(w * 0.6f, y, r, dot);
                 }
+                break;
+            case TICK:
+                float half = 8 * density, cx = w / 2f, cy = h / 2f;
+                Paint box = new Paint(Paint.ANTI_ALIAS_FLAG);
+                box.setColor(fg.getColor());
+                box.setStyle(ticked ? Paint.Style.FILL_AND_STROKE : Paint.Style.STROKE);
+                box.setStrokeWidth(1.5f * density);
+                rect.set(cx - half, cy - half, cx + half, cy + half);
+                c.drawRoundRect(rect, 4 * density, 4 * density, box);
+                if (!ticked) break;
+                box.setStyle(Paint.Style.STROKE);
+                box.setColor(0xFF1B1B1B);
+                box.setStrokeWidth(2.2f * density);
+                box.setStrokeCap(Paint.Cap.ROUND);
+                box.setStrokeJoin(Paint.Join.ROUND);
+                path.reset();
+                path.moveTo(cx - half * 0.5f, cy + half * 0.05f);
+                path.lineTo(cx - half * 0.1f, cy + half * 0.45f);
+                path.lineTo(cx + half * 0.55f, cy - half * 0.4f);
+                c.drawPath(path, box);
                 break;
             default:
                 break;

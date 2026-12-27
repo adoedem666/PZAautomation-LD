@@ -5,7 +5,10 @@ import android.content.SharedPreferences;
 import android.view.KeyEvent;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** All settings, saved on the device. */
 public final class Prefs {
@@ -27,20 +30,130 @@ public final class Prefs {
 
     /** Settings from older versions. */
     private static void migrate(SharedPreferences sp) {
-        if (sp.getInt(SCHEMA, 0) >= 1) return;
-        SharedPreferences.Editor e = sp.edit().putInt(SCHEMA, 1);
+        int from = sp.getInt(SCHEMA, 0);
+        if (from >= 2) return;
+        SharedPreferences.Editor e = sp.edit().putInt(SCHEMA, 2);
+        // 1.4.0 has a hotkey. When its key was already used for something else, the hotkey starts off.
+        boolean used = sp.getInt(ENTER_KEY, D_ENTER_KEY) == D_HOTKEY;
+        for (String list : new String[] { WALK_KEYS, HOLD_KEYS, TAP_KEYS }) used |= keys(sp, 1, list).contains(D_HOTKEY);
+        if (used) e.putBoolean(HOTKEY_ON, false);
+        if (from >= 1) {
+            e.apply();
+            return;
+        }
         // Up to 1.3.7 Enter counted bright green in a yellow box. Now it watches the colour of one small spot (E). E starts
         // on the left part of the old box: the button is plain green there, further right come its picture and its text.
         int w = sp.getInt("box_w", 0), h = sp.getInt("box_h", 0);
-        if (w >= 10 && h >= 10 && !sp.contains(ENTER_X)) {
-            e.putInt(ENTER_X, sp.getInt("box_x", 0) + Math.round(w * 0.18f)).putInt(ENTER_Y, sp.getInt("box_y", 0) + h / 2)
-                    .putInt(ENTER_SW, sp.getInt("box_sw", -1)).putInt(ENTER_SH, sp.getInt("box_sh", -1));
+        if (w >= 10 && h >= 10 && !sp.contains(E.x)) {
+            e.putInt(E.x, sp.getInt("box_x", 0) + Math.round(w * 0.18f)).putInt(E.y, sp.getInt("box_y", 0) + h / 2)
+                    .putInt(E.sw, sp.getInt("box_sw", -1)).putInt(E.sh, sp.getInt("box_sh", -1));
         }
         for (String old : new String[] { "box_x", "box_y", "box_w", "box_h", "box_mx", "box_my", "box_sw", "box_sh",
                 "ref_enter", "ref_revive", "use_samples", "min_match", "green_pct", "keep_inside", "enter_cooldown" }) {
             e.remove(old);
         }
         e.apply();
+    }
+
+    // ------------------------------------------------------------------ presets
+    public static final String PRESET = "preset";
+    public static final int PRESETS = 3;
+
+    /** 1, 2 or 3. */
+    public static int preset(SharedPreferences sp) {
+        return Math.max(1, Math.min(PRESETS, sp.getInt(PRESET, 1)));
+    }
+
+    /**
+     * The name under which a setting is saved now. Every preset has its own keys, ticks and raid times. Preset 1 uses the
+     * plain names, so the keys from before 1.4.0 are Preset 1.
+     */
+    public static String slot(SharedPreferences sp, String key) { return slot(preset(sp), key); }
+
+    public static String slot(int p, String key) {
+        return p == 1 || !PER_PRESET.contains(key) ? key : key + "@" + p;
+    }
+
+    /** The tick on a card: the hotkey turns it on and off, and Raid uses it in the middle. Enter, Walk, Hold, Tap. */
+    private static final String[] TICKS = { "tick_enter", "tick_walk", "tick_hold", "tick_tap" };
+
+    public static boolean ticked(SharedPreferences sp, int i) {
+        return sp.getBoolean(slot(sp, TICKS[i]), i != 3);
+    }
+
+    public static void setTicked(SharedPreferences sp, int i, boolean on) {
+        sp.edit().putBoolean(slot(sp, TICKS[i]), on).apply();
+    }
+
+    // ------------------------------------------------------------------ hotkey
+    /** One key that turns everything ticked on and off (Android key code). In Raid mode it turns Raid on and off. */
+    public static final String HOTKEY = "hotkey", HOTKEY_ON = "hotkey_on";
+    public static final int D_HOTKEY = KeyEvent.KEYCODE_0;
+
+    // ------------------------------------------------------------------ spots
+    /** A small spot on a button in the game that is watched for a colour. You place it with a marker. */
+    public static final class Spot {
+        /** The letter on the marker, and the button it belongs on. */
+        final String letter, button;
+        /** Names of the settings: the middle on the screen, the marker's place, the screen size it was placed on, the colour. */
+        final String x, y, mx, my, sw, sh, color;
+        final int normalColor;
+        /** Where the marker starts, as a part of the screen. */
+        final float startX, startY;
+
+        Spot(String letter, String button, String name, int normalColor, float startX, float startY) {
+            this.letter = letter;
+            this.button = button;
+            x = name + "_x";
+            y = name + "_y";
+            mx = name + "_mx";
+            my = name + "_my";
+            sw = name + "_sw";
+            sh = name + "_sh";
+            color = name + "_color";
+            this.normalColor = normalColor;
+            this.startX = startX;
+            this.startY = startY;
+        }
+
+        /** Where it is, or null when it hasn't been placed. */
+        int[] at(SharedPreferences sp) {
+            int px = sp.getInt(x, -1), py = sp.getInt(y, -1);
+            return px < 0 || py < 0 ? null : new int[] { px, py };
+        }
+
+        /** The colour that means "the button is showing" (0xRRGGBB). It can be picked from the screen. */
+        int colorOf(SharedPreferences sp) { return sp.getInt(color, normalColor); }
+    }
+
+    /** E: on the Enter Bunker button. */
+    public static final Spot E = new Spot("E", "Enter Bunker", "enter", 0x20C638, 0.4f, 0.75f);
+    /** R: on the Raid Again button. Raid also clicks there. */
+    public static final Spot R = new Spot("R", "Raid Again", "again", 0x21C638, 0.64f, 0.88f);
+
+    // ------------------------------------------------------------------ Raid
+    /** The panel shows Raid instead of Enter, Walk, Hold and Tap. */
+    public static final String RAID_MODE = "raid_mode";
+    /** From Raid Again disappearing to walking (ms). */
+    public static final String RAID_WAIT = "raid_wait";
+    public static final int D_RAID_WAIT = 3000;
+    public static final int[] RAID_WAIT_STEPS = { 0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 5000, 6000, 7000, 8000,
+            9000, 10_000, 12_000, 15_000, 20_000 };
+    /** Walking to the middle: the key and how long it is held (ms). */
+    public static final String RAID_WALK_KEY = "raid_walk_key", RAID_WALK = "raid_walk";
+    public static final int D_RAID_WALK_KEY = KeyEvent.KEYCODE_D, D_RAID_WALK = 2000;
+    public static final int[] RAID_WALK_STEPS = steps(0, 10_000, 100);
+    /** Upgrading the weapon: the key, how many times it is pressed in one raid, and the time between two presses (ms). */
+    public static final String UP_KEY = "up_key", UP_TIMES = "up_times", UP_EVERY = "up_every";
+    public static final int D_UP_KEY = KeyEvent.KEYCODE_V, D_UP_TIMES = 4, D_UP_EVERY = 3000;
+    public static final int[] UP_TIMES_STEPS = steps(0, 20, 1);
+    public static final int[] UP_EVERY_STEPS = { 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10_000, 15_000,
+            20_000, 30_000, 45_000, 60_000 };
+
+    private static int[] steps(int from, int to, int by) {
+        int[] s = new int[(to - from) / by + 1];
+        for (int i = 0; i < s.length; i++) s[i] = from + i * by;
+        return s;
     }
 
     // ------------------------------------------------------------------ Enter
@@ -74,22 +187,6 @@ public final class Prefs {
     public static final int D_CHECK_MS = 0;
     public static final int[] CHECK_STEPS = { 0, 16, 30, 50, 80, 100, 150, 200, 300 };
 
-    /** E: the spot on the Enter Bunker button that is watched (screen coordinates of its middle, and of its marker). */
-    public static final String ENTER_X = "enter_x", ENTER_Y = "enter_y", ENTER_MX = "enter_mx", ENTER_MY = "enter_my";
-    /** The screen size E was placed on: it only counts for that size. */
-    public static final String ENTER_SW = "enter_sw", ENTER_SH = "enter_sh";
-    /** The colour that means "Enter Bunker is showing" (0xRRGGBB). It can be picked from the screen. */
-    public static final String ENTER_COLOR = "enter_color";
-    public static final int D_ENTER_COLOR = 0x20C638;
-
-    /** Where E is, or null when it hasn't been placed. */
-    public static int[] enterSpot(SharedPreferences sp) {
-        int x = sp.getInt(ENTER_X, -1), y = sp.getInt(ENTER_Y, -1);
-        return x < 0 || y < 0 ? null : new int[] { x, y };
-    }
-
-    public static int enterColor(SharedPreferences sp) { return sp.getInt(ENTER_COLOR, D_ENTER_COLOR); }
-
     /** The captured picture is upside down (rare). */
     public static final String FLIP = "flip";
 
@@ -97,13 +194,19 @@ public final class Prefs {
     public static final String WALK_KEYS = "walk_keys", HOLD_KEYS = "hold_keys", TAP_KEYS = "tap_keys";
     public static final int MAX_WALK = 4, MAX_HOLD = 5, MAX_TAP = 5;
 
+    /** The settings that every preset has for itself. */
+    private static final Set<String> PER_PRESET = new HashSet<>(Arrays.asList(WALK_KEYS, HOLD_KEYS, TAP_KEYS,
+            TICKS[0], TICKS[1], TICKS[2], TICKS[3], RAID_WAIT, RAID_WALK_KEY, RAID_WALK, UP_KEY, UP_TIMES, UP_EVERY));
+
     public static int maxKeys(String listKey) {
         return WALK_KEYS.equals(listKey) ? MAX_WALK : (HOLD_KEYS.equals(listKey) ? MAX_HOLD : MAX_TAP);
     }
 
-    public static List<Integer> keys(SharedPreferences sp, String listKey) {
+    public static List<Integer> keys(SharedPreferences sp, String listKey) { return keys(sp, preset(sp), listKey); }
+
+    public static List<Integer> keys(SharedPreferences sp, int preset, String listKey) {
         String def = WALK_KEYS.equals(listKey) ? String.valueOf(KeyEvent.KEYCODE_W) : "";
-        String s = sp.getString(listKey, def);
+        String s = sp.getString(slot(preset, listKey), def);
         List<Integer> out = new ArrayList<>();
         if (s == null || s.isEmpty()) return out;
         for (String p : s.split(",")) {
@@ -122,7 +225,7 @@ public final class Prefs {
             if (sb.length() > 0) sb.append(',');
             sb.append(k);
         }
-        sp.edit().putString(listKey, sb.toString()).apply();
+        sp.edit().putString(slot(sp, listKey), sb.toString()).apply();
     }
 
     /** Tap: time from one tap to the next (ms). */
@@ -143,6 +246,14 @@ public final class Prefs {
     public static final String PANEL_X = "panel_x", PANEL_Y = "panel_y";
     public static final String PANEL_MIN = "panel_min";
     public static final String PANEL_TIMES = "panel_times";
+
+    /** A setting of the chosen preset (or one that all presets share). */
+    public static int num(SharedPreferences sp, String key, int def) { return sp.getInt(slot(sp, key), def); }
+
+    /** Seconds for the panel: "3 s", "2.1 s". */
+    public static String seconds(int ms) {
+        return ms % 1000 == 0 ? ms / 1000 + " s" : ms / 1000 + "." + ms % 1000 / 100 + " s";
+    }
 
     /** The next value for a - / + button (also right when the current value lies between two steps). */
     public static int step(int[] steps, int cur, int dir) {

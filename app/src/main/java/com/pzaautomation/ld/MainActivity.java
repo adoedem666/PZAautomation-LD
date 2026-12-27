@@ -18,6 +18,7 @@ import android.provider.Settings;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -40,8 +41,10 @@ public class MainActivity extends Activity {
     private SharedPreferences sp;
     private final Handler h = new Handler(Looper.getMainLooper());
 
-    private TextView crashWarn, stRoot, stOverlay, stSpot, statusText, keysText, spotInfo, logText, errText;
-    private TextView btnRoot, btnOverlay;
+    private TextView crashWarn, stRoot, stOverlay, stSpot, stAgain, statusText, keysText, spotInfo, logText, errText;
+    private TextView btnRoot, btnOverlay, hotkeyText, btnHotkey;
+    /** Waiting for the key that becomes the hotkey, until this time. 0 = not waiting. */
+    private long learnUntil = 0;
     private ImageView spotImage;
     private Bitmap shownBitmap;
     private int shownLogVersion = -1;
@@ -104,6 +107,8 @@ public class MainActivity extends Activity {
         setup.addView(btnOverlay, fillLp(6));
         stSpot = text(setup, "", 13, SEC, false);
         stSpot.setPadding(0, dp(10), 0, 0);
+        stAgain = text(setup, "", 13, SEC, false);
+        stAgain.setPadding(0, dp(10), 0, 0);
 
         // ---------------------------------------------------------- start and stop
         TextView start = chip("Start (show the panel over the game)", GREEN, v -> {
@@ -140,6 +145,18 @@ public class MainActivity extends Activity {
             }
         }), fillLp(8));
 
+        // ---------------------------------------------------------- hotkey
+        LinearLayout hk = card(root, 14);
+        LinearLayout hh = row(hk);
+        hotkeyText = text(hh, "", 16, TXT, true);
+        hotkeyText.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnHotkey = chip("Change", BTN, v -> learnHotkey());
+        hh.addView(btnHotkey, wrapLp(0));
+        text(hk, "Press this key on your PC keyboard while LDPlayer is the active window: everything ticked on the panel turns on, "
+                + "or off when one of them is on. In Raid mode it turns Raid on and off. The game gets the key too, and it also "
+                + "works while you type in the chat, so choose a key you don't need.", 12, MUTED, false).setPadding(0, dp(4), 0, 0);
+        toggle(hk, "Use the hotkey", "Off = the key does nothing in this app.", Prefs.HOTKEY_ON, true);
+
         // ---------------------------------------------------------- Enter
         LinearLayout ent = card(root, 14);
         text(ent, "Enter", 16, TXT, true);
@@ -173,7 +190,7 @@ public class MainActivity extends Activity {
         // ---------------------------------------------------------- Walk / Hold / Tap
         LinearLayout kc = card(root, 14);
         text(kc, "Walk, Hold, Tap", 16, TXT, true);
-        text(kc, "Walk and Hold keep their keys down, also when you press and release one of them yourself. Tap presses its keys "
+        text(kc, "Walk and Hold keep their keys down, also when you press and release one of them or Alt yourself. Tap presses its keys "
                 + "again and again. A key that is held isn't tapped.", 12, MUTED, false).setPadding(0, dp(4), 0, 0);
         stepper(kc, "Tap: every", "Time from one tap to the next.", Prefs.AT_EVERY, Prefs.D_AT_EVERY, Prefs.AT_EVERY_STEPS, " ms");
         stepper(kc, "Tap: press length", "How long each tap presses.", Prefs.AT_PRESS, Prefs.D_AT_PRESS, Prefs.AT_PRESS_STEPS, " ms");
@@ -211,7 +228,79 @@ public class MainActivity extends Activity {
     protected void onPause() {
         State.previewWanted = false;
         h.removeCallbacks(refresher);
+        stopLearning();
         super.onPause();
+    }
+
+    // ------------------------------------------------------------------ hotkey
+
+    /** The next key you press becomes the hotkey. The root helper reads it, so a key that is found also works in the game. */
+    private void learnHotkey() {
+        if (learnUntil > 0) {
+            stopLearning();
+            refresh();
+            return;
+        }
+        learnUntil = State.now() + 10_000;
+        State.learnedKey = 0;
+        refresh();
+        new Thread(() -> {
+            if (!Root.ok()) Root.start(this);
+            if (Root.learn(true)) return;
+            runOnUiThread(() -> {
+                stopLearning();
+                refresh();
+                toast("Turn on root first.");
+            });
+        }).start();
+    }
+
+    private void stopLearning() {
+        if (learnUntil == 0) return;
+        learnUntil = 0;
+        new Thread(() -> Root.learn(false)).start();
+    }
+
+    private void checkLearned() {
+        if (learnUntil == 0) return;
+        int k = State.learnedKey;
+        if (k == 0) {
+            if (State.now() > learnUntil) {
+                stopLearning();
+                toast("No key was seen. Click into LDPlayer, tap Change and press a letter, number or F key.");
+            }
+            return;
+        }
+        stopLearning();
+        String used = usedBy(k);
+        if (used != null) {
+            toast(Keys.name(k) + " is already used by " + used + ". Choose another key.");
+            return;
+        }
+        sp.edit().putInt(Prefs.HOTKEY, k).apply();
+        State.log("Hotkey: " + Keys.name(k));
+        new Thread(() -> Root.setHotkey(sp)).start();
+        toast("Your hotkey is " + Keys.name(k) + " now.");
+    }
+
+    /** What the app presses this key for, or null. */
+    private String usedBy(int k) {
+        if (k == sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY)) return "Enter";
+        for (int p = 1; p <= Prefs.PRESETS; p++) {
+            String in = " (Preset " + p + ")";
+            if (Prefs.keys(sp, p, Prefs.WALK_KEYS).contains(k)) return "Walk" + in;
+            if (Prefs.keys(sp, p, Prefs.HOLD_KEYS).contains(k)) return "Hold" + in;
+            if (Prefs.keys(sp, p, Prefs.TAP_KEYS).contains(k)) return "Tap" + in;
+            if (k == sp.getInt(Prefs.slot(p, Prefs.RAID_WALK_KEY), Prefs.D_RAID_WALK_KEY)) return "Walk to the middle" + in;
+            if (k == sp.getInt(Prefs.slot(p, Prefs.UP_KEY), Prefs.D_UP_KEY)) return "Upgrade weapon" + in;
+        }
+        return null;
+    }
+
+    /** While waiting for the hotkey, the key shouldn't also press a button here. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        return learnUntil > 0 && e.getKeyCode() != KeyEvent.KEYCODE_BACK || super.dispatchKeyEvent(e);
     }
 
     private void startRoot() {
@@ -251,15 +340,15 @@ public class MainActivity extends Activity {
         boolean overlay = Settings.canDrawOverlays(this);
         step(stOverlay, overlay, "Can be shown over the game", "Not allowed to show over the game yet (root usually allows it by itself)");
         btnOverlay.setVisibility(overlay ? View.GONE : View.VISIBLE);
-        int[] spot = Prefs.enterSpot(sp);
-        Point real = new Point();
-        getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(real);
-        int sw = sp.getInt(Prefs.ENTER_SW, -1), sh = sp.getInt(Prefs.ENTER_SH, -1);
-        // the game may turn the screen, so here only the size counts
-        boolean fits = spot != null && Math.max(sw, sh) == Math.max(real.x, real.y) && Math.min(sw, sh) == Math.min(real.x, real.y);
-        step(stSpot, fits, "E is placed. It looks for " + MainService.hex(Prefs.enterColor(sp)),
-                spot == null ? "E isn't placed yet. On the panel: Place E / color, then drag E onto Enter Bunker"
-                        : "Place E again (on the panel): LDPlayer's resolution has changed");
+        spotStep(stSpot, Prefs.E, "Place E / color");
+        boolean raidMode = sp.getBoolean(Prefs.RAID_MODE, false);
+        stAgain.setVisibility(raidMode ? View.VISIBLE : View.GONE);
+        if (raidMode) spotStep(stAgain, Prefs.R, "Set up");
+        checkLearned();
+        boolean hotkeyOn = sp.getBoolean(Prefs.HOTKEY_ON, true);
+        hotkeyText.setText(learnUntil > 0 ? "Press a key now..."
+                : "Hotkey:  " + (hotkeyOn ? Keys.name(sp.getInt(Prefs.HOTKEY, Prefs.D_HOTKEY)) : "off"));
+        btnHotkey.setText(learnUntil > 0 ? "Cancel" : "Change");
         syncControls();
 
         String[] names = MainService.NAMES;
@@ -267,13 +356,18 @@ public class MainActivity extends Activity {
         String[] st = { State.enterStatus, State.walkStatus, State.holdStatus, State.tapStatus };
         StringBuilder sb = new StringBuilder();
         sb.append(MainService.instance != null ? "Running" : "Not started")
-                .append("  \u00B7  screen capture ").append(State.capturing ? "on" : "off");
+                .append("  \u00B7  screen capture ").append(State.capturing ? "on" : "off")
+                .append("  \u00B7  Preset ").append(Prefs.preset(sp));
+        if (raidMode) {
+            sb.append("\n\u25CF Raid: ").append(State.raidOn ? "on" : "off");
+            if (State.raidOn && !State.raidStatus.isEmpty()) sb.append(" \u00B7 ").append(State.raidStatus);
+        }
         for (int i = 0; i < 4; i++) {
             sb.append("\n\u25CF ").append(names[i]).append(": ").append(on[i] ? "on" : "off");
             if (on[i] && !st[i].isEmpty()) sb.append(" \u00B7 ").append(st[i]);
         }
         statusText.setText(sb.toString());
-        keysText.setText("Keys:  Enter " + Keys.name(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY))
+        keysText.setText("Keys of Preset " + Prefs.preset(sp) + ":  Enter " + Keys.name(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY))
                 + "  \u00B7  Walk " + keyNames(Prefs.keys(sp, Prefs.WALK_KEYS))
                 + "  \u00B7  Hold " + keyNames(Prefs.keys(sp, Prefs.HOLD_KEYS))
                 + "  \u00B7  Tap " + keyNames(Prefs.keys(sp, Prefs.TAP_KEYS)));
@@ -301,6 +395,19 @@ public class MainActivity extends Activity {
         } else {
             errText.setVisibility(View.GONE);
         }
+    }
+
+    /** Is this spot placed for the screen size of now? */
+    private void spotStep(TextView t, Prefs.Spot s, String button) {
+        int[] at = s.at(sp);
+        Point real = new Point();
+        getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(real);
+        int sw = sp.getInt(s.sw, -1), sh = sp.getInt(s.sh, -1);
+        // the game may turn the screen, so here only the size counts
+        boolean fits = at != null && Math.max(sw, sh) == Math.max(real.x, real.y) && Math.min(sw, sh) == Math.min(real.x, real.y);
+        step(t, fits, s.letter + " is placed. It looks for " + MainService.hex(s.colorOf(sp)),
+                at == null ? s.letter + " isn't placed yet. On the panel: " + button + ", then drag " + s.letter + " onto " + s.button
+                        : "Place " + s.letter + " again (on the panel): LDPlayer's resolution has changed");
     }
 
     // ------------------------------------------------------------------ small helpers for the screen
@@ -454,6 +561,7 @@ public class MainActivity extends Activity {
             sp.edit().putBoolean(key, on).apply();
             State.log(name + ": " + (on ? "on" : "off"));
             if (Prefs.KEY_DIRECT.equals(key)) new Thread(() -> Root.setMode(on)).start();
+            if (Prefs.HOTKEY_ON.equals(key)) new Thread(() -> Root.setHotkey(sp)).start();
         });
         r.addView(sw, wrapLp(8));
         toggles.add(new Object[] { sw, key, def });

@@ -19,6 +19,30 @@ public final class State {
     /** Enter is on but can't work: E isn't placed for this screen size, or it never sees its colour go away. */
     public static volatile boolean enterTrouble = false;
 
+    /** How often Enter got you into a bunker (the colour went away after a press). */
+    public static volatile int bunkers = 0;
+
+    // Raid mode (see RaidEngine). While it is on, it turns Hold, Tap and Enter on and off by itself.
+    public static volatile boolean raidOn = false;
+    public static volatile String raidStatus = "";
+    /** Raid is on, but clicking Raid Again doesn't work. */
+    public static volatile boolean raidTrouble = false;
+    /** The raids since Raid was turned on. */
+    public static volatile int raidCount = 0;
+    /** Goes up every time Raid is turned on. */
+    public static volatile int raidRun = 0;
+
+    // Raid Again (R), looked at about twice a second while Raid is on (MainService does that)
+    /** For which raidRun the looks below count. */
+    public static volatile int againRun = 0;
+    /** Looks in a row that showed Raid Again, and looks in a row that didn't. */
+    public static volatile int againSeen = 0, againGone = 0;
+    /** Why R can't be looked at, or "". */
+    public static volatile String againProblem = "";
+
+    /** The key you pressed after Root.learn(true), 0 = none yet. */
+    public static volatile int learnedKey = 0;
+
     /** The root helper runs and can press keys. */
     public static volatile boolean helperOk = false;
     public static volatile String helperInfo = "";
@@ -83,7 +107,22 @@ public final class State {
         wake();
     }
 
+    public static void setRaid(boolean on) {
+        if (raidOn == on) return;
+        raidStatus = "";
+        raidTrouble = false;
+        againProblem = "";
+        if (on) {
+            raidCount = 0;
+            raidRun++;
+        }
+        raidOn = on;
+        log("Raid " + (on ? "on" : "off"));
+        wake();
+    }
+
     public static void stopAll() {
+        setRaid(false);
         setEnter(false);
         setWalk(false);
         setHold(false);
@@ -92,7 +131,7 @@ public final class State {
 
     public static long now() { return SystemClock.uptimeMillis(); }
 
-    // ------------------------------------------------------------------ catatan
+    // ------------------------------------------------------------------ log
     static final int LOG_LINES = 300;
     private static final List<String> LOG = new ArrayList<>();
     private static final SimpleDateFormat TF = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
