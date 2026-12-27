@@ -46,7 +46,12 @@ public class MainActivity extends Activity {
 
     private TextView crashWarn, stShizuku, shizukuHint, stTest, stOverlay, overlayHint, stNotif, stSpot, statusText, keysText,
             spotInfo, logText, errText;
-    private TextView btnShizuku, btnTest, btnOverlay, btnAppInfo, btnNotif;
+    private TextView btnShizuku, btnTest, btnOverlay, btnAppInfo, btnNotif, setupState, stAgain;
+    private LinearLayout setupMore;
+    private GlyphView setupArrow;
+    /** You opened or closed the setup yourself. Otherwise it is only open while something is missing. */
+    private Boolean setupOpen = null;
+    private boolean previewOpen = false;
     private ImageView spotImage;
     private Bitmap shownBitmap;
     private int shownLogVersion = -1;
@@ -93,7 +98,19 @@ public class MainActivity extends Activity {
 
         // ---------------------------------------------------------- setup
         LinearLayout setup = card(root, 12);
-        text(setup, "Setup", 16, TXT, true);
+        LinearLayout sh = row(setup);
+        TextView st0 = text(sh, "Setup", 16, TXT, true);
+        st0.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        setupState = text(sh, "", 13, SEC, false);
+        setupArrow = arrow(sh);
+        sh.setOnClickListener(v -> {
+            setupOpen = setupMore.getVisibility() != View.VISIBLE;
+            refresh();
+        });
+        setupMore = new LinearLayout(this);
+        setupMore.setOrientation(LinearLayout.VERTICAL);
+        setup.addView(setupMore, fillLp(0));
+        setup = setupMore;
         stShizuku = text(setup, "", 13, SEC, false);
         stShizuku.setPadding(0, dp(8), 0, 0);
         shizukuHint = text(setup, "", 12, MUTED, false);
@@ -125,6 +142,8 @@ public class MainActivity extends Activity {
         setup.addView(btnNotif, fillLp(6));
         stSpot = text(setup, "", 13, SEC, false);
         stSpot.setPadding(0, dp(12), 0, 0);
+        stAgain = text(setup, "", 13, SEC, false);
+        stAgain.setPadding(0, dp(12), 0, 0);
 
         // ---------------------------------------------------------- start and stop
         TextView start = chip("Show the panel over the game", GREEN, v -> {
@@ -151,15 +170,14 @@ public class MainActivity extends Activity {
         statusText.setPadding(0, dp(6), 0, 0);
         keysText = text(st, "", 12, SEC, false);
         keysText.setPadding(0, dp(8), 0, 0);
-        text(st, "Choose the keys on the panel: tap a key on a card to change or remove it, [+] to add one.",
+        text(st, "Change them on the panel over the game: tap a key to change or remove it, [+] to add one.",
                 11, MUTED, false).setPadding(0, dp(4), 0, 0);
         // ---------------------------------------------------------- Enter
-        LinearLayout ent = card(root, 14);
-        text(ent, "Enter", 16, TXT, true);
+        LinearLayout ent = foldCard(root, "Enter", null);
         text(ent, "Watches one small spot on the Enter Bunker button (E). When it shows your color, it waits a moment and presses "
                 + "the key once. When the color is gone and comes back, it is a new bunker.", 12, MUTED, false)
                 .setPadding(0, dp(4), 0, 0);
-        text(ent, "When you turn Enter on, Android asks what to record. Choose \"A single app\", then Roblox.", 12, MUTED, false)
+        text(ent, "When you turn Enter or Raid on, Android asks what to record. Choose \"A single app\", then Roblox.", 12, MUTED, false)
                 .setPadding(0, dp(6), 0, 0);
         stepper(ent, "Wait before key", "The game ignores a key that comes right when the button shows up. If the log says F 2x, "
                 + "go higher. If it always says 1x, try lower: that gets you in sooner.",
@@ -172,8 +190,10 @@ public class MainActivity extends Activity {
                 + "the game gets slow.", Prefs.CHECK_MS, Prefs.D_CHECK_MS, Prefs.CHECK_STEPS, " ms");
 
         // ---------------------------------------------------------- what E sees
-        LinearLayout chk = card(root, 14);
-        text(chk, "What E sees", 16, TXT, true);
+        LinearLayout chk = foldCard(root, "What E sees", open -> {
+            previewOpen = open;
+            State.previewWanted = open; // making the picture costs a little
+        });
         text(chk, "Use this to check that E is in the right place. The white square is the spot that is watched. The picture "
                 + "updates every second while Enter is on.", 12, MUTED, false).setPadding(0, dp(4), 0, 0);
         spotImage = new ImageView(this);
@@ -186,18 +206,16 @@ public class MainActivity extends Activity {
         toggle(chk, "Picture is upside down", "Turn on only if the picture above is upside down.", Prefs.FLIP, false);
 
         // ---------------------------------------------------------- Walk / Hold / Tap
-        LinearLayout kc = card(root, 14);
-        text(kc, "Walk, Hold, Tap", 16, TXT, true);
+        LinearLayout kc = foldCard(root, "Walk, Hold, Tap", null);
         text(kc, "Walk and Hold keep their keys down. Tap presses its keys again and again. A key that is held isn't tapped.\n"
                 + "You can touch the game while they are on. Press \u2715 on the panel before you type in the chat, or the letters end up "
                 + "there.", 12, MUTED, false).setPadding(0, dp(4), 0, 0);
-        stepper(kc, "Tap: every", "Time from one tap to the next.", Prefs.AT_EVERY, Prefs.D_AT_EVERY, Prefs.AT_EVERY_STEPS, " ms");
+        stepper(kc, "Tap: every", "Time from one tap to the next. Raid has its own on the panel (step 3).", Prefs.AT_EVERY, Prefs.D_AT_EVERY, Prefs.AT_EVERY_STEPS, " ms");
         stepper(kc, "Tap: press length", "How long each tap presses.", Prefs.AT_PRESS, Prefs.D_AT_PRESS, Prefs.AT_PRESS_STEPS, " ms");
-        toggle(kc, "Tap: all keys together", "Off = one after another.", Prefs.AT_ALL, false);
+        toggle(kc, "Tap: all keys together", "Off = one after another. Raid has its own.", Prefs.AT_ALL, false);
 
         // ---------------------------------------------------------- advanced
-        LinearLayout adv = card(root, 14);
-        text(adv, "Advanced", 16, TXT, true);
+        LinearLayout adv = foldCard(root, "Advanced", null);
         toggle(adv, "Only press keys in Roblox", "Leave this on. Otherwise the keys also go to other apps, and type letters there.",
                 Prefs.ONLY_GAME, true);
 
@@ -225,7 +243,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        State.previewWanted = true;
+        State.previewWanted = previewOpen;
         Helper.connect(this);
         h.post(refresher);
     }
@@ -383,15 +401,16 @@ public class MainActivity extends Activity {
                 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
         step(stNotif, notif, "Notifications are allowed", "Notifications (optional): shows a button that stops everything");
         btnNotif.setVisibility(notif ? View.GONE : View.VISIBLE);
-        int[] spot = Prefs.enterSpot(sp);
-        Point real = new Point();
-        getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(real);
-        int sw = sp.getInt(Prefs.ENTER_SW, -1), sh = sp.getInt(Prefs.ENTER_SH, -1);
-        // the game may turn the screen, so here only the size counts
-        boolean fits = spot != null && Math.max(sw, sh) == Math.max(real.x, real.y) && Math.min(sw, sh) == Math.min(real.x, real.y);
-        step(stSpot, fits, "E is placed. It looks for " + MainService.hex(Prefs.enterColor(sp)),
-                spot == null ? "E isn't placed yet. On the panel: Place E / color, then drag E onto Enter Bunker"
-                        : "Place E again (on the panel): the screen size has changed");
+        int left = (Helper.step(this) == Helper.READY ? 0 : 1) + (overlay ? 0 : 1);
+        if (!spotStep(stSpot, Prefs.E, "Enter Bunker spot")) left++;
+        boolean raidMode = sp.getBoolean(Prefs.RAID_MODE, false);
+        stAgain.setVisibility(raidMode ? View.VISIBLE : View.GONE);
+        if (raidMode && !spotStep(stAgain, Prefs.R, "Raid, step 1, Change")) left++;
+        setupState.setText(left == 0 ? "\u2713 All done" : left + " left");
+        setupState.setTextColor(left == 0 ? GREEN_T : ORANGE_T);
+        boolean openSetup = setupOpen != null ? setupOpen : left > 0;
+        setupMore.setVisibility(openSetup ? View.VISIBLE : View.GONE);
+        setupArrow.setTicked(openSetup);
         syncControls();
 
         String[] names = MainService.NAMES;
@@ -400,15 +419,23 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         sb.append(MainService.instance != null ? "Running" : "Not started")
                 .append("  \u00B7  screen capture ").append(State.capturing ? "on" : "off");
+        if (raidMode) {
+            sb.append("\n\u25CF Raid: ").append(State.raidOn ? "on" : "off");
+            if (State.raidOn && !State.raidStatus.isEmpty()) sb.append(" \u00B7 ").append(State.raidStatus);
+        }
         for (int i = 0; i < 4; i++) {
+            if (raidMode && !on[i]) continue; // Raid turns them on when it needs them
             sb.append("\n\u25CF ").append(names[i]).append(": ").append(on[i] ? "on" : "off");
             if (on[i] && !st[i].isEmpty()) sb.append(" \u00B7 ").append(st[i]);
         }
         statusText.setText(sb.toString());
-        keysText.setText("Keys:  Enter " + Keys.name(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY))
+        String plan = RaidEngine.plan(sp);
+        keysText.setText("Normal, preset " + Prefs.preset(sp, Prefs.PRESET) + ":  Enter "
+                + Keys.name(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY))
                 + "  \u00B7  Walk " + keyNames(Prefs.keys(sp, Prefs.WALK_KEYS))
                 + "  \u00B7  Hold " + keyNames(Prefs.keys(sp, Prefs.HOLD_KEYS))
-                + "  \u00B7  Tap " + keyNames(Prefs.keys(sp, Prefs.TAP_KEYS)));
+                + "  \u00B7  Tap " + keyNames(Prefs.keys(sp, Prefs.TAP_KEYS))
+                + "\nRaid, preset " + Prefs.preset(sp, Prefs.RAID_PRESET) + ":  " + (plan.isEmpty() ? "-" : plan));
 
         Bitmap bm = State.spotPreview;
         if (bm != null && bm != shownBitmap) {
@@ -433,6 +460,20 @@ public class MainActivity extends Activity {
         } else {
             errText.setVisibility(View.GONE);
         }
+    }
+
+    /** Is this spot placed for the screen size of now? */
+    private boolean spotStep(TextView t, Prefs.Spot s, String button) {
+        int[] at = s.at(sp);
+        Point real = new Point();
+        getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(real);
+        int sw = sp.getInt(s.sw, -1), sh = sp.getInt(s.sh, -1);
+        // the game may turn the screen, so here only the size counts
+        boolean fits = at != null && Math.max(sw, sh) == Math.max(real.x, real.y) && Math.min(sw, sh) == Math.min(real.x, real.y);
+        step(t, fits, s.letter + " is placed. It looks for " + MainService.hex(s.colorOf(sp)),
+                at == null ? s.letter + " isn't placed yet. On the panel: " + button + ", then drag " + s.letter + " onto " + s.button
+                        : "Place " + s.letter + " again (on the panel): the screen size has changed");
+        return fits;
     }
 
     // ------------------------------------------------------------------ small helpers for the screen
@@ -492,6 +533,37 @@ public class MainActivity extends Activity {
         c.setBackground(rounded(CARD, 14, STROKE));
         parent.addView(c, fillLp(topDp));
         return c;
+    }
+
+    private GlyphView arrow(ViewGroup parent) {
+        GlyphView a = new GlyphView(this, GlyphView.OPEN, SEC, 0x00000000, 30);
+        a.setClickable(false); // the whole line is the button
+        parent.addView(a, wrapLp(6));
+        return a;
+    }
+
+    private interface Opened { void now(boolean open); }
+
+    /** A card that only shows its name until you tap it: for settings you rarely need. Returns the part that opens. */
+    private LinearLayout foldCard(ViewGroup parent, String name, Opened l) {
+        LinearLayout c = card(parent, 10);
+        c.setPadding(dp(14), dp(8), dp(10), dp(8));
+        LinearLayout head = row(c);
+        TextView t = text(head, name, 16, TXT, true);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        GlyphView a = arrow(head);
+        LinearLayout more = new LinearLayout(this);
+        more.setOrientation(LinearLayout.VERTICAL);
+        more.setPadding(0, 0, dp(4), dp(6));
+        more.setVisibility(View.GONE);
+        c.addView(more, fillLp(0));
+        head.setOnClickListener(v -> {
+            boolean open = more.getVisibility() != View.VISIBLE;
+            more.setVisibility(open ? View.VISIBLE : View.GONE);
+            a.setTicked(open);
+            if (l != null) l.now(open);
+        });
+        return more;
     }
 
     private TextView chip(String s, int bg, View.OnClickListener l) {

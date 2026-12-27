@@ -63,7 +63,7 @@ public final class KeyEngine {
         State.inGame = false;
     }
 
-    private static String names(List<Integer> keys) {
+    static String names(List<Integer> keys) {
         StringBuilder sb = new StringBuilder();
         for (int k : keys) {
             if (sb.length() > 0) sb.append(' ');
@@ -81,6 +81,12 @@ public final class KeyEngine {
     }
 
     // ------------------------------------------------------------------ is Roblox in front?
+
+    /** Look right now. (State.inGame can be up to 2 seconds old.) */
+    boolean gameInFront() {
+        String w = Helper.focus();
+        return w.isEmpty() ? State.inGame : "?".equals(w) ? Helper.ok() : isGame(w);
+    }
 
     private boolean unreadable = false;
 
@@ -107,6 +113,7 @@ public final class KeyEngine {
                 }
                 if (now != was && State.anyOn()) {
                     State.inGame = now;
+                    if (!now) State.leftGame++;
                     if (!w.isEmpty() && !unreadable) {
                         State.log(now ? "Roblox is in front" : "Something else is in front, all keys are up (" + w + ")");
                     }
@@ -149,7 +156,7 @@ public final class KeyEngine {
                 String wait = blocked();
                 Set<Integer> want = new HashSet<>();
                 if (State.walkOn) State.walkStatus = hold(sp, Prefs.WALK_KEYS, wait, want);
-                if (State.holdOn) State.holdStatus = hold(sp, Prefs.HOLD_KEYS, wait, want);
+                if (State.holdOn) State.holdStatus = hold(sp, State.raidKeys ? Prefs.RAID_HOLD : Prefs.HOLD_KEYS, wait, want);
 
                 boolean all = true;
                 synchronized (held) {
@@ -226,8 +233,9 @@ public final class KeyEngine {
                 }
                 long start = State.now();
                 SharedPreferences sp = Prefs.get(ctx);
-                List<Integer> keys = Prefs.keys(sp, Prefs.TAP_KEYS);
-                int every = Math.max(10, sp.getInt(Prefs.AT_EVERY, Prefs.D_AT_EVERY));
+                boolean raid = State.raidKeys;
+                List<Integer> keys = Prefs.keys(sp, raid ? Prefs.RAID_TAP : Prefs.TAP_KEYS);
+                int every = Math.max(10, Prefs.num(sp, raid ? Prefs.RAID_TAP_EVERY : Prefs.AT_EVERY, Prefs.D_AT_EVERY));
                 int press = Math.max(1, sp.getInt(Prefs.AT_PRESS, Prefs.D_AT_PRESS));
                 String wait = keys.isEmpty() ? "No key yet" : blocked();
                 if (wait != null) {
@@ -236,7 +244,7 @@ public final class KeyEngine {
                     continue;
                 }
                 List<Integer> now = new ArrayList<>();
-                if (sp.getBoolean(Prefs.AT_ALL, false)) {
+                if (Prefs.flag(sp, raid ? Prefs.RAID_TAP_ALL : Prefs.AT_ALL, false)) {
                     now.addAll(keys);
                     State.tapStatus = WORKS_TAP + names(keys) + (keys.size() > 1 ? " together" : "");
                 } else {
@@ -281,4 +289,15 @@ public final class KeyEngine {
 
     /** When the Enter key last went down and up (State.now), for the log. */
     public volatile long lastDownAt, lastUpAt;
+
+    /** Press a key once, for Raid's weapon upgrade (returns after 100 ms). */
+    public boolean press(int code) throws InterruptedException {
+        if (blocked() != null || isHeld(code) || !Helper.down(code)) return false;
+        try {
+            Thread.sleep(100);
+        } finally {
+            release(code);
+        }
+        return true;
+    }
 }

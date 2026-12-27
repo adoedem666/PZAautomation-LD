@@ -1,6 +1,7 @@
 package com.pzaautomation.keyboard;
 
 import android.content.Context;
+import android.hardware.input.InputManager;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -12,15 +13,21 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.MotionEvent;
 
 import java.io.FileDescriptor;
 import java.io.InterruptedIOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The helper. It does NOT run inside the app: Shizuku starts it in a process of its own, with the rights of "adb shell".
@@ -30,18 +37,20 @@ import java.util.Set;
  * just plugged in. Linux removes it, and lifts all its keys, as soon as this process ends for whatever reason. And this
  * process ends when the app does. So no key can stay pressed.
  *
+ * It can also tap once like a finger, for the Raid Again button.
+ *
  * (Sending keys through Android's InputManager works without a keyboard, but Roblox ignores those keys.)
  */
 public final class KeyService extends Binder {
 
     static final String DESCRIPTOR = "com.pzaautomation.keyboard.KeyService";
     /** Raised whenever this class changes, so Shizuku starts the new one after an update. */
-    static final int VERSION = 2;
+    static final int VERSION = 3;
 
     /** What the keyboard is called. The app finds it in Android's list by this name. */
     static final String NAME = "PZAautomation keyboard";
 
-    static final int HELLO = 1, PLUG = 2, UNPLUG = 3, DOWN = 4, UP = 5, RELEASE = 6, FOCUS = 7;
+    static final int HELLO = 1, PLUG = 2, UNPLUG = 3, DOWN = 4, UP = 5, RELEASE = 6, FOCUS = 7, TAP = 8;
     /** Shizuku's own number for "stop". */
     private static final int DESTROY = 16777115;
 
@@ -62,7 +71,7 @@ public final class KeyService extends Binder {
             quit();
             return true;
         }
-        if (code < HELLO || code > FOCUS) return super.onTransact(code, data, reply, flags);
+        if (code < HELLO || code > TAP) return super.onTransact(code, data, reply, flags);
         data.enforceInterface(DESCRIPTOR);
         if (owner != -1 && Binder.getCallingUid() != owner) throw new SecurityException("not your keyboard");
         String text = "";
@@ -82,6 +91,10 @@ public final class KeyService extends Binder {
             case UP: ok = key(data.readInt(), false); break;
             case RELEASE: releaseAll(); break;
             case FOCUS: text = focus(); break;
+            case TAP:
+                text = tap(data.readInt(), data.readInt());
+                ok = text.isEmpty();
+                break;
             default: break;
         }
         if (reply != null) {
@@ -249,6 +262,64 @@ public final class KeyService extends Binder {
                     held.clear();
                 }
             }
+        }
+    }
+
+    // ================================================================== a tap
+
+    /** How long the tap presses (ms). */
+    private static final int TAP_MS = 80;
+
+    /** Tap there like a finger (screen position). "" = done, or why it didn't work. */
+    private static String tap(int x, int y) {
+        try {
+            Object im;
+            Method inject;
+            try { // since Android 14
+                Class<?> c = Class.forName("android.hardware.input.InputManagerGlobal");
+                im = c.getMethod("getInstance").invoke(null);
+                inject = c.getMethod("injectInputEvent", InputEvent.class, int.class);
+            } catch (ReflectiveOperationException e) {
+                im = InputManager.class.getMethod("getInstance").invoke(null);
+                inject = InputManager.class.getMethod("injectInputEvent", InputEvent.class, int.class);
+            }
+            long t = SystemClock.uptimeMillis();
+            if (!finger(im, inject, MotionEvent.ACTION_DOWN, t, x, y)) return "Android refused it";
+            SystemClock.sleep(TAP_MS);
+            finger(im, inject, MotionEvent.ACTION_UP, t, x, y);
+            return "";
+        } catch (Throwable e) {
+            Throwable why = e instanceof InvocationTargetException && e.getCause() != null ? e.getCause() : e;
+            if (why instanceof SecurityException) return String.valueOf(why.getMessage());
+            return tapCommand(x, y, why);
+        }
+    }
+
+    private static boolean finger(Object im, Method inject, int action, long downTime, int x, int y) throws Exception {
+        MotionEvent e = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y,
+                action == MotionEvent.ACTION_DOWN ? 1f : 0f, 1f, 0, 1f, 1f, 0, 0);
+        e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try {
+            return Boolean.TRUE.equals(inject.invoke(im, e, 0));
+        } finally {
+            e.recycle();
+        }
+    }
+
+    /** The slower way, with Android's own command: "input swipe" from the spot to the same spot is a tap that lasts a moment. */
+    private static String tapCommand(int x, int y, Throwable why) {
+        try {
+            String px = String.valueOf(x), py = String.valueOf(y);
+            java.lang.Process p = new ProcessBuilder("/system/bin/input", "swipe", px, py, px, py, String.valueOf(TAP_MS))
+                    .redirectErrorStream(true).start();
+            p.getOutputStream().close();
+            if (!p.waitFor(5, TimeUnit.SECONDS)) {
+                p.destroy();
+                return "no answer";
+            }
+            return p.exitValue() == 0 ? "" : "input ended with " + p.exitValue() + " (" + why + ")";
+        } catch (Exception e) {
+            return e + " (" + why + ")";
         }
     }
 

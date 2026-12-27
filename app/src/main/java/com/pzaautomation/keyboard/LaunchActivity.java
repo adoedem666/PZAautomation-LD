@@ -10,13 +10,13 @@ import android.widget.Toast;
 /**
  * An invisible screen on top of the game (from the panel, the quick settings tile or the notification).
  * - Normally: only starts the service, which shows the panel.
- * - EXTRA_START_ENTER / EXTRA_CAPTURE: shows Android's question about screen capture. You can choose "A single app" and Roblox.
+ * - EXTRA_START_ENTER / EXTRA_START_RAID / EXTRA_CAPTURE: shows Android's question about screen capture. You can choose "A single app" and Roblox.
  */
 public class LaunchActivity extends Activity {
 
-    /** Turn Enter on when screen capture was allowed. */
-    public static final String EXTRA_START_ENTER = "start_enter";
-    /** Only screen capture (to pick the color), without turning Enter on. */
+    /** Turn Enter (or Raid) on when screen capture was allowed. */
+    public static final String EXTRA_START_ENTER = "start_enter", EXTRA_START_RAID = "start_raid";
+    /** Only screen capture (to pick the color), without turning anything on. */
     public static final String EXTRA_CAPTURE = "capture";
     private static final int REQ = 3001;
 
@@ -31,7 +31,8 @@ public class LaunchActivity extends Activity {
             return;
         }
         MainService s = MainService.instance;
-        boolean ask = getIntent().getBooleanExtra(EXTRA_START_ENTER, false) || getIntent().getBooleanExtra(EXTRA_CAPTURE, false);
+        boolean ask = getIntent().getBooleanExtra(EXTRA_START_ENTER, false)
+                || getIntent().getBooleanExtra(EXTRA_START_RAID, false) || getIntent().getBooleanExtra(EXTRA_CAPTURE, false);
         if (s == null || !ask || State.capturing) {
             startForegroundService(base());
             finish();
@@ -51,7 +52,8 @@ public class LaunchActivity extends Activity {
 
     private Intent base() {
         return new Intent(this, MainService.class)
-                .putExtra(MainService.EXTRA_START_ENTER, getIntent().getBooleanExtra(EXTRA_START_ENTER, false));
+                .putExtra(MainService.EXTRA_START_ENTER, getIntent().getBooleanExtra(EXTRA_START_ENTER, false))
+                .putExtra(MainService.EXTRA_START_RAID, getIntent().getBooleanExtra(EXTRA_START_RAID, false));
     }
 
     @Override
@@ -64,8 +66,8 @@ public class LaunchActivity extends Activity {
                 startForegroundService(base().putExtra(MainService.EXTRA_CODE, resultCode).putExtra(MainService.EXTRA_DATA, data));
             } else {
                 MainService.pickReq = false;
-                Toast.makeText(this, "Screen capture was not allowed. Enter needs it to see the button. Walk, Hold and Tap work "
-                        + "without it.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Screen capture was not allowed. Enter and Raid need it to see the buttons. Walk, Hold and Tap "
+                        + "work without it.", Toast.LENGTH_LONG).show();
             }
         }
         finish();

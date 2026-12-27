@@ -53,11 +53,13 @@ import java.util.Locale;
  * The main service (in the foreground, with a notification):
  * - the helper and KeyEngine (Walk, Hold, Tap),
  * - a small copy of the screen and Enter: press F when the picked colour shows up under E,
- * - the panel, the small bar, the key chooser and the marker E.
+ * - Raid mode (RaidEngine), and looking for the Raid Again button under R,
+ * - the panel, the small bar, the key chooser and the markers E and R.
  */
 public class MainService extends Service {
 
-    public static final String EXTRA_CODE = "code", EXTRA_DATA = "data", EXTRA_START_ENTER = "start_enter";
+    public static final String EXTRA_CODE = "code", EXTRA_DATA = "data", EXTRA_START_ENTER = "start_enter",
+            EXTRA_START_RAID = "start_raid";
     public static final String ACTION_STOP = "com.pzaautomation.keyboard.STOP";
     public static final String ACTION_SHOW = "com.pzaautomation.keyboard.SHOW";
     private static final String CHANNEL = "main";
@@ -80,13 +82,16 @@ public class MainService extends Service {
     private static final int AFTER_PRESS_MS = 200;
     /** After this many presses without the colour ever going away, E is probably not on the button. */
     private static final int STUCK_PRESSES = 5;
-    private static final String SET_E = "Place E / color";
+    private static final String SET_E = "Enter Bunker spot";
+    /** Time between two looks at Raid Again (ms). Its screen stays for half a minute, so there is no hurry. */
+    private static final int AGAIN_EVERY = 400;
 
     public static volatile MainService instance;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
     private KeyEngine keys;
+    private RaidEngine raid;
     private volatile boolean alive = false;
 
     // ================================================================== start and stop
@@ -108,6 +113,8 @@ public class MainService extends Service {
         frameHandler = new Handler(frameThread.getLooper());
         keys = new KeyEngine(this);
         keys.start();
+        raid = new RaidEngine(this, keys);
+        raid.start();
         engine = new Thread(this::engineLoop, "enter-bunker");
         engine.setDaemon(true);
         engine.start();
@@ -129,6 +136,10 @@ public class MainService extends Service {
             State.setEnter(true);
         }
         setAsking(false);
+        if (intent != null && intent.getBooleanExtra(EXTRA_START_RAID, false) && State.capturing
+                && Prefs.get(this).getBoolean(Prefs.RAID_MODE, false)) {
+            State.setRaid(true);
+        }
         // (not after you answered the question, or the small bar would open into the big panel)
         if (panel == null || intent == null || !intent.hasExtra(EXTRA_DATA)) showPanel();
         return START_NOT_STICKY;
@@ -181,6 +192,7 @@ public class MainService extends Service {
             Prefs.get(this).unregisterOnSharedPreferenceChangeListener(prefListener);
         } catch (Exception ignored) { }
         if (engine != null) engine.interrupt();
+        if (raid != null) raid.stop();
         if (keys != null) keys.stop();
         Helper.disconnect();
         stopCapture();
@@ -223,7 +235,10 @@ public class MainService extends Service {
                         stopCapture();
                         State.log("Screen capture stopped");
                         if (alive) startAsForeground(false);
-                        if (State.enterOn) {
+                        if (State.raidOn) {
+                            State.setRaid(false);
+                            toast("Screen capture stopped, so Raid is off now.");
+                        } else if (State.enterOn) {
                             State.setEnter(false);
                             toast("Screen capture stopped, so Enter is off now.");
                         }
@@ -366,10 +381,22 @@ public class MainService extends Service {
     /** The settings the engine needs for every picture. Only read again when a setting changed. */
     private static final class Cfg {
         int version;
-        int checkMs, waitMs, pressMs, retryMs, key, color;
+        int checkMs, waitMs, pressMs, retryMs, key;
         boolean flip;
-        int[] spot; // E: {x, y} on the screen, null = not placed
-        int spotSW, spotSH;
+        Watched enter, again;
+    }
+
+    /** A spot (E or R) with its settings. */
+    private static final class Watched {
+        final int[] at; // {x, y} on the screen, null = not placed
+        final int sw, sh, color;
+
+        Watched(SharedPreferences sp, Prefs.Spot s) {
+            at = s.at(sp);
+            sw = sp.getInt(s.sw, -1);
+            sh = sp.getInt(s.sh, -1);
+            color = s.colorOf(sp);
+        }
     }
 
     private volatile Cfg cfg;
@@ -389,24 +416,21 @@ public class MainService extends Service {
         c.pressMs = Math.max(1, sp.getInt(Prefs.ENTER_PRESS, Prefs.D_ENTER_PRESS));
         c.retryMs = Math.max(400, sp.getInt(Prefs.ENTER_RETRY, Prefs.D_ENTER_RETRY));
         c.key = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
-        c.color = Prefs.enterColor(sp);
         c.flip = sp.getBoolean(Prefs.FLIP, false);
-        c.spot = Prefs.enterSpot(sp);
-        c.spotSW = sp.getInt(Prefs.ENTER_SW, -1);
-        c.spotSH = sp.getInt(Prefs.ENTER_SH, -1);
+        c.enter = new Watched(sp, Prefs.E);
+        c.again = new Watched(sp, Prefs.R);
         cfg = c;
         return c;
     }
 
-    // ================================================================== the spot under E
+    // ================================================================== the spot under E or R
 
-    private final Rect spotRect = new Rect(); // reused (engine thread only)
+    private final Rect spotRect = new Rect(), againRect = new Rect(); // reused (engine thread only)
 
-    /** The spot in the capture, or null when E isn't placed for this screen size. */
-    private Rect spotInCapture(Cfg c) {
-        if (c.spot == null || c.spotSW != realW || c.spotSH != realH) return null;
-        int x = Math.round((c.spot[0] + 0.5f) * capW / realW - 0.5f), y = Math.round((c.spot[1] + 0.5f) * capH / realH - 0.5f);
-        Rect r = spotRect;
+    /** The spot in the capture (written into r), or null when its marker isn't placed for this screen size. */
+    private Rect spotInCapture(Watched w, Rect r) {
+        if (w.at == null || w.sw != realW || w.sh != realH) return null;
+        int x = Math.round((w.at[0] + 0.5f) * capW / realW - 0.5f), y = Math.round((w.at[1] + 0.5f) * capH / realH - 0.5f);
         r.set(x - spotHalf, y - spotHalf, x + spotHalf + 1, y + spotHalf + 1);
         return r.intersect(0, 0, capW, capH) ? r : null;
     }
@@ -476,18 +500,21 @@ public class MainService extends Service {
 
     // ================================================================== picking the colour
 
-    /** The colour under E is wanted (done by the engine thread, as soon as the screen is being copied). */
+    /** Whose colour is picked: E or R. */
+    private volatile Prefs.Spot pickFor = Prefs.E;
+    /** The colour under E or R is wanted (done by the engine thread, as soon as the screen is being copied). */
     public static volatile boolean pickReq = false;
     /** The colour is being picked right now. */
     public static volatile boolean pickBusy = false;
 
     private void pickColor() throws InterruptedException {
         Cfg c = cfg();
+        Prefs.Spot who = pickFor;
         setPaused(false);
         checkSize();
-        Rect spot = spotInCapture(c);
+        Rect spot = spotInCapture(who == Prefs.R ? c.again : c.enter, spotRect);
         if (spot == null) {
-            toast("E isn't placed for this screen size. Drag it onto the Enter Bunker button, then pick again.");
+            toast(who.letter + " isn't placed for this screen size. Drag it onto the " + who.button + " button, then pick again.");
             return;
         }
         Image old = acquire();
@@ -525,17 +552,59 @@ public class MainService extends Service {
             }
         }
         if (!steady) {
-            toast(mixed ? "More than one color under E. Move it to plain green, not on a letter, and pick again."
+            toast(mixed ? "More than one color under " + who.letter + ". Move it to plain green, not on a letter, and pick again."
                     : color < 0 ? "No new picture from the screen yet. Try again."
-                    : "The color under E kept changing. Pick again while Enter Bunker is showing.");
+                    : "The color under " + who.letter + " kept changing. Pick again while " + who.button + " is showing.");
             return;
         }
-        Prefs.get(this).edit().putInt(Prefs.ENTER_COLOR, color).apply();
-        State.log("Color picked: " + hex(color));
+        Prefs.get(this).edit().putInt(who.color, color).apply();
+        State.log("Color picked for " + who.letter + ": " + hex(color));
         int red = color >> 16, green = color >> 8 & 0xFF, blue = color & 0xFF;
         toast(green >= 140 && green - red >= 60 && green - blue >= 60
-                ? "Color saved. Enter presses the key when it sees this color under E."
-                : "Color saved, but it isn't bright green. If Enter Bunker wasn't showing under E, pick again.");
+                ? "Color saved. " + (who == Prefs.R ? "Raid clicks there" : "Enter presses the key") + " when it sees this color under "
+                        + who.letter + "."
+                : "Color saved, but it isn't bright green. If " + who.button + " wasn't showing under " + who.letter
+                        + ", pick again.");
+    }
+
+    // ================================================================== Raid Again (R)
+
+    private long nextAgainAt = 0, pictureAt = 0;
+    /** What the last picture showed under R, and whether there was one since Raid was turned on. */
+    private boolean againNow, readyNow, againKnown;
+
+    /** Raid is on: look at R when it is time. im = the newest picture, null = nothing new. (Engine thread.) */
+    private void lookForAgain(Image im, Cfg c, long now) {
+        int run = State.raidRun;
+        if (State.againRun != run) {
+            State.againSeen = State.readySeen = State.againGone = State.againLooks = 0;
+            State.againRun = run;
+            againKnown = false;
+            nextAgainAt = 0;
+        }
+        if (im != null) pictureAt = now;
+        if (now < nextAgainAt) return;
+        Rect r = spotInCapture(c.again, againRect);
+        if (r == null) {
+            State.againSeen = State.readySeen = State.againGone = 0;
+            State.againProblem = c.again.at == null ? "Set the spot of Raid Again first" : "New screen size: set Raid Again's spot again";
+            return;
+        }
+        State.againProblem = "";
+        if (im != null) {
+            int n = r.width() * r.height();
+            int[] p = read(im, r, c.flip);
+            againNow = share(p, n, c.again.color) >= NEED_PCT;
+            readyNow = !againNow && share(p, n, Prefs.READY_COLOR) >= NEED_PCT;
+            againKnown = true;
+        } else if (!againKnown || now - pictureAt < 300) {
+            return; // the next picture comes soon. Only when nothing moves on the screen, the last one still counts
+        }
+        nextAgainAt = now + AGAIN_EVERY;
+        State.againSeen = againNow ? State.againSeen + 1 : 0;
+        State.readySeen = readyNow ? State.readySeen + 1 : 0;
+        State.againGone = againNow || readyNow ? 0 : State.againGone + 1;
+        State.againLooks++;
     }
 
     // ================================================================== Enter
@@ -573,22 +642,44 @@ public class MainService extends Service {
                     }
                     continue;
                 }
+                boolean raidOn = State.raidOn;
                 if (!State.capturing || !State.enterOn) {
-                    setPaused(true); // the screen is only copied while Enter is on
                     color = false;
                     armed = true;
                     gone = presses = 0;
                     seenAt = lostAt = 0;
                     State.spotPct = 0;
-                    State.idle(gen, 60_000); // turning Enter on, picking a colour and the start of the capture wake this at once
+                    if (!State.capturing || !raidOn) {
+                        setPaused(true); // the screen is only copied while Enter or Raid is on
+                        State.idle(gen, 60_000); // turning Enter on, picking a colour and the start of the capture wake this at once
+                        continue;
+                    }
+                    // Raid is on without Enter: a picture now and then is enough
+                    setPaused(false);
+                    checkSize();
+                    Image im = acquire();
+                    try {
+                        lookForAgain(im, c, start);
+                    } finally {
+                        if (im != null) im.close();
+                    }
+                    State.idle(gen, Math.max(30, nextAgainAt - State.now()));
                     continue;
                 }
                 setPaused(false);
                 checkSize();
-                Rect spot = spotInCapture(c);
+                Rect spot = spotInCapture(c.enter, spotRect);
                 if (spot == null) {
                     State.enterTrouble = true;
-                    State.enterStatus = c.spot == null ? "E isn't placed yet" : "Place E again (new screen size)";
+                    State.enterStatus = c.enter.at == null ? "E isn't placed yet" : "Place E again (new screen size)";
+                    if (raidOn) {
+                        Image im = acquire();
+                        try {
+                            lookForAgain(im, c, start);
+                        } finally {
+                            if (im != null) im.close();
+                        }
+                    }
                     State.idle(gen, 300);
                     continue;
                 }
@@ -611,7 +702,7 @@ public class MainService extends Service {
                     try {
                         int n = spot.width() * spot.height();
                         int[] p = read(im, spot, c.flip);
-                        int pct = share(p, n, c.color);
+                        int pct = share(p, n, c.enter.color);
                         State.spotPct = pct;
                         color = pct >= NEED_PCT;
                         if (color) {
@@ -634,9 +725,12 @@ public class MainService extends Service {
                             lastPreview = now;
                             State.spotPreview = preview(im, spot, c.flip);
                         }
+                        if (raidOn) lookForAgain(im, c, now);
                     } finally {
                         im.close();
                     }
+                } else if (raidOn) {
+                    lookForAgain(null, c, now);
                 }
 
                 if (!color) {
@@ -644,6 +738,7 @@ public class MainService extends Service {
                     if (!armed && gone > 0 && now - goneAt >= (gone >= GONE_PICTURES ? GONE_MS : 250)) {
                         State.log("Color gone +" + (lostAt - seenAt) + " ms after it showed \u00B7 now " + hex(goneColor)
                                 + " \u00B7 " + Keys.name(c.key) + " " + presses + "x");
+                        if (presses > 0) State.bunkers++;
                         armed = true;
                         presses = 0;
                         seenAt = lostAt = 0;
@@ -711,7 +806,7 @@ public class MainService extends Service {
             updatePanel();
             return;
         }
-        if (Prefs.enterSpot(Prefs.get(this)) == null) {
+        if (Prefs.E.at(Prefs.get(this)) == null) {
             toast("Enter needs its spot. Tap \"" + SET_E + "\" and drag E onto the Enter Bunker button.");
             return;
         }
@@ -739,10 +834,80 @@ public class MainService extends Service {
             toast(NAMES[i] + " has no key yet. Tap [+] on its card to choose one.");
             return;
         }
+        if (!on) State.raidKeys = false; // the keys of Normal
         if (i == 1) State.setWalk(!on);
         else if (i == 2) State.setHold(!on);
         else State.setTap(!on);
         updatePanel();
+    }
+
+    private void toggleRaid() {
+        if (State.raidOn) {
+            State.setRaid(false);
+            updatePanel();
+            return;
+        }
+        SharedPreferences sp = Prefs.get(this);
+        int missing = missingStep(sp);
+        if (missing > 0) {
+            // show where it has to be set
+            if (minimized) restorePanel();
+            openStep = missing;
+            updatePanel();
+            toastShort(missing == 1 ? "First set the spot of Raid Again (step 1)."
+                    : RaidEngine.plan(sp).isEmpty() ? "First choose what to do in the middle (step 3)."
+                    : "First set the spot of Enter Bunker, or turn Enter off (step 3).");
+            return;
+        }
+        if (raid.isTesting()) raid.test(); // stop the test walk
+        if (!State.capturing) {
+            openLaunch(LaunchActivity.EXTRA_START_RAID);
+            return;
+        }
+        openStep = 0; // so you see all the steps
+        State.setRaid(true);
+        updatePanel();
+    }
+
+    /** The step that isn't ready for a raid yet, or 0. */
+    private int missingStep(SharedPreferences sp) {
+        if (!placed(sp, Prefs.R)) return 1;
+        if (RaidEngine.plan(sp).isEmpty()) return 3;
+        return Prefs.flag(sp, Prefs.RAID_ENTER, true) && !placed(sp, Prefs.E) ? 3 : 0;
+    }
+
+    /** Is this spot placed for the current screen size? */
+    private boolean placed(SharedPreferences sp, Prefs.Spot s) {
+        Point real = realSize();
+        return s.at(sp) != null && sp.getInt(s.sw, -1) == real.x && sp.getInt(s.sh, -1) == real.y;
+    }
+
+    /** Normal or Raid. Everything is turned off first. */
+    private void setRaidMode(boolean raidMode) {
+        SharedPreferences sp = Prefs.get(this);
+        if (sp.getBoolean(Prefs.RAID_MODE, false) == raidMode) return;
+        hidePicker();
+        allOff();
+        sp.edit().putBoolean(Prefs.RAID_MODE, raidMode).apply();
+        State.log((raidMode ? "Raid" : "Normal") + " mode");
+        updatePanel();
+        panel.post(() -> keepOnScreen(panel, panelLp));
+    }
+
+    private void setPreset(int p) {
+        SharedPreferences sp = Prefs.get(this);
+        String which = sp.getBoolean(Prefs.RAID_MODE, false) ? Prefs.RAID_PRESET : Prefs.PRESET;
+        if (Prefs.preset(sp, which) == p) return;
+        hidePicker();
+        allOff();
+        sp.edit().putInt(which, p).apply();
+        State.log((which.equals(Prefs.PRESET) ? "Preset " : "Raid preset ") + p);
+        updatePanel();
+    }
+
+    private void allOff() {
+        if (raid.isTesting()) raid.test();
+        State.stopAll();
     }
 
     // ================================================================== small helpers for the screens
@@ -751,6 +916,7 @@ public class MainService extends Service {
     private static final int CARD_OFF = 0xFF262626, CARD_ON = 0xFF1E5E2A, CARD_WAIT = 0xFF7A4508;
     private static final int TXT_SEC = 0xFFB0B0B0, KEY_BG = 0xFFECEFF1, KEY_FG = 0xFF202124;
     private static final int ENTER_UI = 0xE0A65F00;
+    private static final int TAB_ON = 0xFF3D5AFE, TAB_BG = 0xFF0F0F0F, START = 0xFF3B3E45;
     private static final int CLOSE_IDLE = 0xFF5D2020, CLOSE_ARMED = 0xFFD32F2F, IN_USE = 0xFF2E7D32;
     private static final long CLOSE_CONFIRM_MS = 3000;
     /** Smallest height of buttons that are used often (dp): the keys on the cards, [+], and the small bar. */
@@ -759,6 +925,8 @@ public class MainService extends Service {
     /** 0 = Enter, 1 = Walk, 2 = Hold, 3 = Tap. */
     static final String[] NAMES = { "Enter", "Walk", "Hold", "Tap" };
     private static final String[] LIST_KEYS = { null, Prefs.WALK_KEYS, Prefs.HOLD_KEYS, Prefs.TAP_KEYS };
+    /** The colour of a step's number and of a line that needs your attention. */
+    private static final int NUM_BG = 0xFF474747, NEEDS = 0xFFFFB74D, SOFT = 0xFFCFCFCF, HINT = 0xFF8E8E8E;
 
     private static boolean isOn(int i) {
         return i == 0 ? State.enterOn : (i == 1 ? State.walkOn : (i == 2 ? State.holdOn : State.tapOn));
@@ -775,6 +943,13 @@ public class MainService extends Service {
         if (i == 0) return State.capturing && !State.enterTrouble ? 1 : 2;
         String s = status(i);
         return s.startsWith(KeyEngine.WORKS_HOLD) || s.startsWith(KeyEngine.WORKS_TAP) ? 1 : 2;
+    }
+
+    /** The same for Raid. */
+    private static int raidLevel() {
+        if (!State.raidOn) return 0;
+        return KeyEngine.blocked() == null && State.capturing && !State.raidTrouble && !State.raidAsks && State.againProblem.isEmpty()
+                && !(State.enterOn && State.enterTrouble) ? 1 : 2;
     }
 
     private int dp(float v) {
@@ -1016,10 +1191,32 @@ public class MainService extends Service {
         }
     }
 
-    private LinearLayout panel, timesBox;
+    private LinearLayout panel, timesBox, normalBox, raidBox, raidCard, askBox;
     private WindowManager.LayoutParams panelLp;
-    private TextView title, helperLine, timesHead, modeChip, lastLog;
+    private TextView title, helperLine, modeChip, lastLog;
+    private TextView tabNormal, tabRaid, raidTitle, raidSt;
+    private final TextView[] presetChip = new TextView[Prefs.PRESETS];
+    private int shownRaid = -1, shownPreset = 0;
+    /** 0 = Normal, 1 = Raid, -1 = has to be drawn again. */
+    private int shownTab = -1;
     private final LinearLayout[] cardBox = new LinearLayout[4], keyRow = new LinearLayout[4];
+
+    /** One of the four steps of Raid: its line, and what opens below it. */
+    private static final class Step {
+        LinearLayout box, more;
+        TextView num, name, line;
+        GlyphView arrow;
+        int shown = -1; // how it is drawn: 0 = normal, 1 = busy, 2 = done
+    }
+
+    /** steps[1] to steps[4]. */
+    private final Step[] steps = new Step[5];
+    /** The step that is open, 0 = none. */
+    private int openStep = 0;
+    private LinearLayout raidHold, raidTap, tapEveryRow, upEveryRow, spotERow;
+    private TextView setR, setE, testChip, walkKeyChip, upKeyChip, raidEnterKey, raidTapMode;
+    private GlyphView enterSwitch, timesArrow;
+    private String shownRaidHold, shownRaidTap;
     private final TextView[] cardTitle = new TextView[4], cardSt = new TextView[4];
     private final int[] shownLevel = { -1, -1, -1, -1 };
     private final String[] shownKeys = new String[4];
@@ -1064,7 +1261,7 @@ public class MainService extends Service {
     /** A card: name and status on the left (tap = on / off), its keys on the right (tap = change). */
     private LinearLayout card(int i) {
         LinearLayout c = row();
-        c.setPadding(dp(10), dp(5), dp(6), dp(5));
+        c.setPadding(dp(12), dp(5), dp(6), dp(5));
         c.setBackground(rounded(CARD_OFF, 10));
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
@@ -1082,7 +1279,7 @@ public class MainService extends Service {
             haptic(v);
             if (i == 0) toggleEnter(); else toggleList(i);
         });
-        c.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        c.addView(left, weight(0));
         LinearLayout kr = row();
         c.addView(kr, wrap(6));
         cardBox[i] = c;
@@ -1096,118 +1293,359 @@ public class MainService extends Service {
     /** Fill in the keys on the card again when they changed. */
     private void refreshKeys(int i) {
         SharedPreferences sp = Prefs.get(this);
-        String sig;
-        List<Integer> list = null;
-        if (i == 0) {
-            sig = String.valueOf(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY));
-        } else {
-            list = Prefs.keys(sp, LIST_KEYS[i]);
-            sig = list.toString();
-        }
-        if (sig.equals(shownKeys[i])) return;
-        shownKeys[i] = sig;
-        LinearLayout kr = keyRow[i];
-        kr.removeAllViews();
-        if (i == 0) {
-            int code = sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
-            TextView b = keyBadge(Keys.name(code));
-            b.setMinHeight(dp(KEY_TARGET));
-            b.setOnClickListener(v -> {
-                haptic(v);
-                showPicker("The key that enters the bunker", false, java.util.Collections.singletonList(code), k -> {
-                    Prefs.get(this).edit().putInt(Prefs.ENTER_KEY, k).apply();
-                    State.log("Enter key: " + Keys.name(k));
-                });
-            });
-            kr.addView(b);
+        if (i > 0) {
+            shownKeys[i] = fillKeys(keyRow[i], LIST_KEYS[i], NAMES[i], shownKeys[i]);
             return;
         }
-        final String listKey = LIST_KEYS[i];
+        String sig = String.valueOf(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY));
+        if (sig.equals(shownKeys[0])) return;
+        shownKeys[0] = sig;
+        keyRow[0].removeAllViews();
+        keyRow[0].addView(enterKeyChip());
+    }
+
+    private TextView enterKeyChip() {
+        return keyChip("The key that enters the bunker", "Enter key", Prefs.ENTER_KEY, Prefs.D_ENTER_KEY);
+    }
+
+    /** The keys of one list (tap = change) and [+]. shown = what was drawn last. Returns what is drawn now. */
+    private String fillKeys(LinearLayout kr, String listKey, String name, String shown) {
+        List<Integer> list = Prefs.keys(Prefs.get(this), listKey);
+        String sig = list.toString();
+        if (sig.equals(shown)) return shown;
+        kr.removeAllViews();
         for (int j = 0; j < list.size(); j++) {
             final int idx = j;
             TextView b = keyBadge(Keys.name(list.get(j)));
+            if (list.size() > 3) { // many keys: a little smaller, so the name on the left still fits
+                b.setTextSize(12);
+                b.setPadding(dp(4), dp(3), dp(4), dp(3));
+            }
             b.setMinHeight(dp(KEY_TARGET));
             b.setOnClickListener(v -> {
                 haptic(v);
                 List<Integer> now = Prefs.keys(Prefs.get(this), listKey);
                 if (idx >= now.size()) return;
-                showPicker(NAMES[i] + ": change or remove " + Keys.name(now.get(idx)), true, now, k -> {
+                showPicker(name + ": change or remove " + Keys.name(now.get(idx)), true, now, k -> {
                     List<Integer> cur = Prefs.keys(Prefs.get(this), listKey);
                     if (idx >= cur.size()) return;
                     if (k < 0) cur.remove(idx);
                     else if (cur.get(idx) == k) return; // the same key: nothing changes
                     else if (cur.contains(k)) {
-                        toastShort(Keys.name(k) + " is already in " + NAMES[i] + ".");
+                        toastShort(Keys.name(k) + " is already in " + name + ".");
                         return;
                     } else cur.set(idx, k);
                     Prefs.setKeys(Prefs.get(this), listKey, cur);
-                    State.log(NAMES[i] + " keys: " + cur.size());
+                    State.log(name + " keys: " + (cur.isEmpty() ? "none" : KeyEngine.names(cur)));
                 });
             });
             kr.addView(b, wrap(j == 0 ? 0 : 4));
         }
         if (list.size() < Prefs.maxKeys(listKey)) {
             TextView add = chip("+", 14, BTN, Color.WHITE);
-            add.setPadding(dp(11), dp(3), dp(11), dp(3));
+            add.setPadding(dp(12), dp(3), dp(12), dp(3));
             add.setMinHeight(dp(KEY_TARGET));
             add.setMinWidth(dp(KEY_TARGET));
+            add.setContentDescription(name + ": add a key");
             add.setOnClickListener(v -> {
                 haptic(v);
-                showPicker(NAMES[i] + ": add a key", false, Prefs.keys(Prefs.get(this), listKey), k -> {
+                showPicker(name + ": add a key", false, Prefs.keys(Prefs.get(this), listKey), k -> {
                     List<Integer> cur = Prefs.keys(Prefs.get(this), listKey);
                     if (cur.contains(k)) {
-                        toastShort(Keys.name(k) + " is already in " + NAMES[i] + ".");
+                        toastShort(Keys.name(k) + " is already in " + name + ".");
                         return;
                     }
                     if (cur.size() >= Prefs.maxKeys(listKey)) return;
                     cur.add(k);
                     Prefs.setKeys(Prefs.get(this), listKey, cur);
-                    State.log(NAMES[i] + ": added " + Keys.name(k));
+                    State.log(name + ": added " + Keys.name(k));
                 });
             });
             kr.addView(add, wrap(list.isEmpty() ? 0 : 4));
         }
+        return sig;
+    }
+
+    /** How a value is written: ms, s (saved as ms) or x (a number). */
+    private static String show(int v, String unit) {
+        return "s".equals(unit) ? Prefs.seconds(v) : "x".equals(unit) ? String.valueOf(v) : v + " " + unit;
     }
 
     private void adjustRow(LinearLayout parent, String label, String key, int def, int[] steps) {
+        adjustRow(parent, label, key, def, steps, "ms");
+    }
+
+    private LinearLayout adjustRow(LinearLayout parent, String label, String key, int def, int[] steps, String unit) {
         LinearLayout r = row();
         TextView l = text(12, TXT_SEC, false);
         l.setText(label);
-        TextView minus = chip("\u2212", 16, BTN, Color.WHITE);
-        minus.setMinWidth(dp(42));
-        minus.setMinHeight(dp(36));
-        minus.setPadding(dp(8), dp(4), dp(8), dp(4));
-        TextView plus = chip("+", 16, BTN, Color.WHITE);
-        plus.setMinWidth(dp(42));
-        plus.setMinHeight(dp(36));
-        plus.setPadding(dp(8), dp(4), dp(8), dp(4));
         TextView val = text(13, Color.WHITE, true);
         val.setGravity(Gravity.CENTER);
-        val.setMinWidth(dp(66));
-        View.OnClickListener step = v -> {
+        val.setMinWidth(dp(60));
+        val.setText(show(Prefs.num(Prefs.get(this), key, def), unit));
+        r.addView(l, weight(0));
+        r.addView(stepButton("\u2212", -1, val, label, key, def, steps, unit), wrap(4));
+        r.addView(val, wrap(0));
+        r.addView(stepButton("+", 1, val, label, key, def, steps, unit), wrap(0));
+        parent.addView(r, fill(4));
+        adjusters.add(new Object[] { val, key, def, unit });
+        return r;
+    }
+
+    /** \u2212 or +. Hold it down to go on quickly. */
+    private TextView stepButton(String sign, int dir, TextView val, String label, String key, int def, int[] steps, String unit) {
+        TextView b = chip(sign, 16, BTN, Color.WHITE);
+        b.setMinWidth(dp(42));
+        b.setMinHeight(dp(36));
+        b.setPadding(dp(8), dp(4), dp(8), dp(4));
+        b.setContentDescription(label + (dir > 0 ? ": more" : ": less"));
+        b.setOnClickListener(v -> {
+            haptic(v);
+            if (change(dir, val, key, def, steps, unit)) logValue(label, key, def, unit);
+        });
+        b.setOnLongClickListener(v -> {
+            haptic(v);
+            v.post(new Runnable() {
+                @Override public void run() {
+                    if (v.isPressed() && v.isAttachedToWindow() && change(dir, val, key, def, steps, unit)) v.postDelayed(this, 90);
+                    else logValue(label, key, def, unit);
+                }
+            });
+            return true;
+        });
+        return b;
+    }
+
+    private boolean change(int dir, TextView val, String key, int def, int[] steps, String unit) {
+        SharedPreferences sp = Prefs.get(this);
+        int cur = Prefs.num(sp, key, def), next = Prefs.step(steps, cur, dir);
+        if (next == cur) return false;
+        sp.edit().putInt(Prefs.slot(sp, key), next).apply();
+        val.setText(show(next, unit));
+        return true;
+    }
+
+    private void logValue(String label, String key, int def, String unit) {
+        State.log(label + ": " + show(Prefs.num(Prefs.get(this), key, def), unit));
+    }
+
+    /** One key that can be changed. name = how the log calls it. */
+    private TextView keyChip(String heading, String name, String key, int def) {
+        TextView b = keyBadge(Keys.name(Prefs.num(Prefs.get(this), key, def)));
+        b.setMinHeight(dp(KEY_TARGET));
+        b.setOnClickListener(v -> {
+            haptic(v);
+            int now = Prefs.num(Prefs.get(this), key, def);
+            showPicker(heading, false, java.util.Collections.singletonList(now), k -> {
+                SharedPreferences sp = Prefs.get(this);
+                sp.edit().putInt(Prefs.slot(sp, key), k).apply();
+                State.log(name + ": " + Keys.name(k));
+            });
+        });
+        return b;
+    }
+
+    /** Normal | Raid and the presets, in one line: a phone held sideways isn't high. */
+    private void addModeAndPresets(LinearLayout parent) {
+        LinearLayout r = row();
+        LinearLayout tabs = row();
+        tabs.setPadding(dp(3), dp(3), dp(3), dp(3));
+        tabs.setBackground(rounded(TAB_BG, 10));
+        tabNormal = chip("Normal", 13, TAB_BG, TXT_SEC);
+        tabRaid = chip("Raid", 13, TAB_BG, TXT_SEC);
+        for (TextView t : new TextView[] { tabNormal, tabRaid }) {
+            t.setPadding(dp(4), dp(6), dp(4), dp(6));
+            t.setMinHeight(dp(34));
+            tabs.addView(t, weight(0));
+        }
+        tabNormal.setOnClickListener(v -> { haptic(v); setRaidMode(false); });
+        tabRaid.setOnClickListener(v -> { haptic(v); setRaidMode(true); });
+        r.addView(tabs, weight(0));
+        TextView name = text(11, TXT_SEC, false);
+        name.setText("Preset");
+        r.addView(name, wrap(8));
+        for (int i = 0; i < Prefs.PRESETS; i++) {
+            final int p = i + 1;
+            TextView b = chip(String.valueOf(p), 13, CARD_OFF, TXT_SEC);
+            b.setPadding(0, 0, 0, 0);
+            b.setMinWidth(dp(36));
+            b.setMinHeight(dp(38));
+            b.setContentDescription("Preset " + p);
+            b.setOnClickListener(v -> { haptic(v); setPreset(p); });
+            presetChip[i] = b;
+            r.addView(b, wrap(i == 0 ? 6 : 4));
+        }
+        parent.addView(r, fill(0));
+    }
+
+    /** Raid mode: one big button, and the four steps in the order they happen. Tap a step to change it. */
+    private void buildRaid(LinearLayout body) {
+        raidCard = row();
+        raidCard.setPadding(dp(12), dp(6), dp(8), dp(6));
+        raidCard.setClickable(true);
+        raidCard.setOnClickListener(v -> { haptic(v); toggleRaid(); });
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        raidTitle = text(16, Color.WHITE, true);
+        raidSt = text(12, 0xFFE0E0E0, false);
+        raidSt.setMaxLines(2);
+        raidSt.setEllipsize(TextUtils.TruncateAt.END);
+        left.addView(raidTitle);
+        left.addView(raidSt, fill(1));
+        raidCard.addView(left, weight(0));
+        body.addView(raidCard, fill(6));
+
+        askBox = new LinearLayout(this);
+        askBox.setOrientation(LinearLayout.VERTICAL);
+        askBox.setPadding(dp(10), dp(8), dp(10), dp(10));
+        GradientDrawable d = rounded(CARD_OFF, 10);
+        d.setStroke(dp(1), NEEDS);
+        askBox.setBackground(d);
+        fillAsk(askBox);
+        askBox.setVisibility(View.GONE);
+        body.addView(askBox, fill(4));
+
+        LinearLayout more = step(body, 1);
+        setR = smallChip("");
+        setR.setOnClickListener(v -> { haptic(v); startEdit(Prefs.R); });
+        detail(more, "Where the button is", setR);
+        adjustRow(more, "Wait before walking", Prefs.RAID_WAIT, Prefs.D_RAID_WAIT, Prefs.RAID_WAIT_STEPS, "s");
+
+        more = step(body, 2);
+        testChip = smallChip("Test walk");
+        testChip.setOnClickListener(v -> {
+            haptic(v);
+            if (State.raidOn) toastShort("Turn Raid off first.");
+            else if (!State.helperOk) toastShort("Shizuku isn't ready.");
+            else raid.test();
+            updatePanel();
+        });
+        walkKeyChip = keyChip("The key that walks to the middle", "Walk to the middle", Prefs.RAID_WALK_KEY, Prefs.D_RAID_WALK_KEY);
+        detail(more, "Key", testChip, walkKeyChip);
+        adjustRow(more, "Walk for", Prefs.RAID_WALK, Prefs.D_RAID_WALK, Prefs.RAID_WALK_STEPS, "s");
+
+        more = step(body, 3);
+        raidHold = row();
+        detail(more, "Hold", raidHold);
+        raidTap = row();
+        detail(more, "Tap", raidTap);
+        tapEveryRow = adjustRow(more, "Tap every", Prefs.RAID_TAP_EVERY, Prefs.D_AT_EVERY, Prefs.AT_EVERY_STEPS, "ms");
+        raidTapMode = smallChip("");
+        raidTapMode.setOnClickListener(v -> {
             haptic(v);
             SharedPreferences sp = Prefs.get(this);
-            int cur = sp.getInt(key, def);
-            int next = Prefs.step(steps, cur, v == plus ? 1 : -1);
-            if (next == cur) return;
-            sp.edit().putInt(key, next).apply();
-            val.setText(next + " ms");
-            State.log(label + ": " + next + " ms");
-        };
-        minus.setOnClickListener(step);
-        plus.setOnClickListener(step);
-        val.setText(Prefs.get(this).getInt(key, def) + " ms");
-        r.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        r.addView(minus, wrap(4));
-        r.addView(val, wrap(0));
-        r.addView(plus, wrap(0));
+            boolean all = !Prefs.flag(sp, Prefs.RAID_TAP_ALL, false);
+            sp.edit().putBoolean(Prefs.slot(sp, Prefs.RAID_TAP_ALL), all).apply();
+            State.log("Raid Tap: " + (all ? "all keys together" : "one by one"));
+            updatePanel();
+        });
+        more.addView(raidTapMode, fill(4));
+        setE = smallChip("");
+        setE.setOnClickListener(v -> { haptic(v); startEdit(Prefs.E); });
+        raidEnterKey = enterKeyChip();
+        enterSwitch = new GlyphView(this, GlyphView.SWITCH, Color.WHITE, BTN, 38);
+        enterSwitch.setContentDescription("Use Enter in raids");
+        enterSwitch.setOnClickListener(v -> {
+            haptic(v);
+            SharedPreferences sp = Prefs.get(this);
+            boolean on = !Prefs.flag(sp, Prefs.RAID_ENTER, true);
+            sp.edit().putBoolean(Prefs.slot(sp, Prefs.RAID_ENTER), on).apply();
+            State.log("Enter in raids: " + (on ? "on" : "off"));
+            updatePanel();
+        });
+        detail(more, "Enter Bunker", raidEnterKey, enterSwitch);
+        spotERow = detail(more, "Where that button is", setE);
+
+        more = step(body, 4);
+        upKeyChip = keyChip("The key that upgrades the weapon", "Upgrade weapon", Prefs.UP_KEY, Prefs.D_UP_KEY);
+        detail(more, "Key", upKeyChip);
+        adjustRow(more, "How many times", Prefs.UP_TIMES, Prefs.D_UP_TIMES, Prefs.UP_TIMES_STEPS, "x");
+        upEveryRow = adjustRow(more, "How often", Prefs.UP_EVERY, Prefs.D_UP_EVERY, Prefs.UP_EVERY_STEPS, "s");
+    }
+
+    private static final String[] STEP_NAMES = { null, "Click Raid Again", "Walk to the middle", "Fight in the middle",
+            "Upgrade weapon" };
+
+    /** One step: number, name, its settings in one line, and an arrow. Returns the part that opens. */
+    private LinearLayout step(LinearLayout parent, int n) {
+        Step s = steps[n] = new Step();
+        s.box = new LinearLayout(this);
+        s.box.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout head = row();
+        head.setPadding(dp(10), dp(4), dp(6), dp(4));
+        head.setClickable(true);
+        head.setOnClickListener(v -> {
+            haptic(v);
+            openStep = openStep == n ? 0 : n;
+            updatePanel();
+            panel.post(() -> {
+                keepOnScreen(panel, panelLp);
+                // bring what opened into view when the panel has to scroll
+                if (openStep == n && bodyScroll != null) bodyScroll.requestChildRectangleOnScreen(raidBox,
+                        new Rect(0, s.box.getTop(), 1, s.box.getBottom()), false);
+            });
+        });
+        s.num = text(12, Color.WHITE, true);
+        s.num.setGravity(Gravity.CENTER);
+        head.addView(s.num, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        LinearLayout mid = new LinearLayout(this);
+        mid.setOrientation(LinearLayout.VERTICAL);
+        s.name = text(13.5f, Color.WHITE, true);
+        s.name.setText(STEP_NAMES[n]);
+        s.line = text(11.5f, SOFT, false);
+        s.line.setSingleLine(true);
+        s.line.setEllipsize(TextUtils.TruncateAt.END);
+        mid.addView(s.name);
+        mid.addView(s.line, fill(0));
+        head.addView(mid, weight(10));
+        s.arrow = new GlyphView(this, GlyphView.OPEN, TXT_SEC, 0x00000000, 28);
+        s.arrow.setClickable(false); // the whole line is the button
+        head.addView(s.arrow, wrap(2));
+        s.box.addView(head);
+        s.more = new LinearLayout(this);
+        s.more.setOrientation(LinearLayout.VERTICAL);
+        s.more.setPadding(dp(42), 0, dp(6), dp(7));
+        s.more.setVisibility(View.GONE);
+        s.box.addView(s.more);
+        parent.addView(s.box, fill(4));
+        return s.more;
+    }
+
+    /** A line inside a step: a name on the left, buttons on the right. */
+    private LinearLayout detail(LinearLayout parent, String name, View... right) {
+        LinearLayout r = row();
+        TextView t = text(12, TXT_SEC, false);
+        t.setText(name);
+        t.setSingleLine(true);
+        r.addView(t, weight(0));
+        for (View v : right) r.addView(v, wrap(5));
         parent.addView(r, fill(4));
-        adjusters.add(new Object[] { val, key, def });
+        return r;
+    }
+
+    private TextView smallChip(String s) {
+        TextView b = chip(s, 13, BTN, Color.WHITE);
+        b.setMinHeight(dp(KEY_TARGET));
+        b.setPadding(dp(12), dp(3), dp(11), dp(3));
+        return b;
+    }
+
+    /** "Where are you now?" with its two answers (on the panel, and below the small bar). */
+    private void fillAsk(LinearLayout box) {
+        TextView q = text(13, Color.WHITE, true);
+        q.setText("Where are you now?");
+        box.addView(q);
+        LinearLayout r = row();
+        TextView h = smallChip("On the H"), m = smallChip("In the middle");
+        h.setOnClickListener(v -> { haptic(v); State.answerRaid(1); });
+        m.setOnClickListener(v -> { haptic(v); State.answerRaid(2); });
+        r.addView(h, weight(0));
+        r.addView(m, weight(6));
+        box.addView(r, fill(6));
     }
 
     private void buildPanel() {
-        Arrays.fill(shownLevel, -1);
-        shownMode = -1;
+        redrawAll();
         adjusters.clear();
         panel = new PanelLayout();
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -1259,13 +1697,29 @@ public class MainService extends Service {
         helperLine = text(12, 0xFFFFB74D, false);
         helperLine.setVisibility(View.GONE);
         body.addView(helperLine, fill(0));
+        addModeAndPresets(body);
 
-        for (int i = 0; i < 4; i++) body.addView(card(i), fill(i == 0 ? 2 : 4));
+        raidBox = new LinearLayout(this);
+        raidBox.setOrientation(LinearLayout.VERTICAL);
+        buildRaid(raidBox);
+        body.addView(raidBox, fill(0));
 
-        timesHead = chip("", 12, 0xFF222222, TXT_SEC);
-        timesHead.setMinHeight(dp(36));
-        timesHead.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        timesHead.setOnClickListener(v -> {
+        normalBox = new LinearLayout(this);
+        normalBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(normalBox, fill(0));
+        for (int i = 0; i < 4; i++) normalBox.addView(card(i), fill(i == 0 ? 6 : 4));
+
+        LinearLayout th = row();
+        th.setPadding(dp(12), dp(2), dp(6), dp(2));
+        th.setBackground(rounded(CARD_OFF, 10));
+        TextView tn = text(14, Color.WHITE, true);
+        tn.setText("Times");
+        th.addView(tn, weight(0));
+        timesArrow = new GlyphView(this, GlyphView.OPEN, TXT_SEC, 0x00000000, 36);
+        timesArrow.setClickable(false); // the whole line is the button
+        th.addView(timesArrow);
+        th.setClickable(true);
+        th.setOnClickListener(v -> {
             haptic(v);
             SharedPreferences sp = Prefs.get(this);
             boolean open = !sp.getBoolean(Prefs.PANEL_TIMES, false);
@@ -1273,7 +1727,7 @@ public class MainService extends Service {
             applyTimesOpen(open);
             panel.post(() -> keepOnScreen(panel, panelLp));
         });
-        body.addView(timesHead, fill(8));
+        normalBox.addView(th, fill(6));
         timesBox = new LinearLayout(this);
         timesBox.setOrientation(LinearLayout.VERTICAL);
         adjustRow(timesBox, "Enter: wait before key", Prefs.ENTER_WAIT, Prefs.D_ENTER_WAIT, Prefs.ENTER_WAIT_STEPS);
@@ -1292,23 +1746,33 @@ public class MainService extends Service {
             updatePanel();
         });
         timesBox.addView(modeChip, fill(6));
-        body.addView(timesBox, fill(0));
+        normalBox.addView(timesBox, fill(0));
         applyTimesOpen(Prefs.get(this).getBoolean(Prefs.PANEL_TIMES, false));
 
         TextView pos = chip(SET_E, 13, BTN, Color.WHITE);
         pos.setMinHeight(dp(40));
-        pos.setOnClickListener(v -> { haptic(v); startEdit(); });
-        body.addView(pos, fill(8));
+        pos.setOnClickListener(v -> { haptic(v); startEdit(Prefs.E); });
+        normalBox.addView(pos, fill(8));
 
-        lastLog = text(10, 0xFF8E8E8E, false);
+        lastLog = text(10, HINT, false);
         lastLog.setSingleLine(true);
         lastLog.setEllipsize(TextUtils.TruncateAt.END);
         body.addView(lastLog, fill(6));
     }
 
+    /** The next updatePanel() draws everything again. */
+    private void redrawAll() {
+        Arrays.fill(shownLevel, -1);
+        Arrays.fill(shownKeys, null);
+        shownMode = shownRaid = shownTab = -1;
+        shownPreset = 0;
+        shownRaidHold = shownRaidTap = null;
+        for (Step s : steps) if (s != null) s.shown = -1;
+    }
+
     private void applyTimesOpen(boolean open) {
         timesBox.setVisibility(open ? View.VISIBLE : View.GONE);
-        timesHead.setText((open ? "\u25BE" : "\u25B8") + "  Times (ms)");
+        timesArrow.setTicked(open); // points up when it is open
     }
 
     private void savePanelPos() {
@@ -1323,6 +1787,7 @@ public class MainService extends Service {
         hideToolbar();
         removeWindow(mini);
         mini = null;
+        updateAsk();
         minimized = false;
         if (panel != null && !panelHiddenForEdit) removeWindow(panel);
         panelHiddenForEdit = false;
@@ -1344,6 +1809,37 @@ public class MainService extends Service {
         helperLine.setVisibility(rl.isEmpty() ? View.GONE : View.VISIBLE);
         setIf(helperLine, rl);
 
+        SharedPreferences sp = Prefs.get(this);
+        boolean raidMode = sp.getBoolean(Prefs.RAID_MODE, false);
+        if (shownTab != (raidMode ? 1 : 0)) {
+            shownTab = raidMode ? 1 : 0;
+            normalBox.setVisibility(raidMode ? View.GONE : View.VISIBLE);
+            raidBox.setVisibility(raidMode ? View.VISIBLE : View.GONE);
+            tabNormal.setBackground(rounded(raidMode ? TAB_BG : TAB_ON, 8));
+            tabNormal.setTextColor(raidMode ? TXT_SEC : Color.WHITE);
+            tabRaid.setBackground(rounded(raidMode ? TAB_ON : TAB_BG, 8));
+            tabRaid.setTextColor(raidMode ? Color.WHITE : TXT_SEC);
+        }
+        int preset = Prefs.preset(sp, raidMode ? Prefs.RAID_PRESET : Prefs.PRESET);
+        if (preset != shownPreset) {
+            shownPreset = preset;
+            for (int i = 0; i < Prefs.PRESETS; i++) {
+                boolean on = i == preset - 1;
+                presetChip[i].setBackground(rounded(on ? KEY_BG : CARD_OFF, 8));
+                presetChip[i].setTextColor(on ? KEY_FG : TXT_SEC);
+            }
+        }
+        for (Object[] a : adjusters) {
+            setIf((TextView) a[0], show(Prefs.num(sp, (String) a[1], (Integer) a[2]), (String) a[3]));
+        }
+        String l = State.logTail(1);
+        setIf(lastLog, l);
+        lastLog.setVisibility(l.isEmpty() ? View.GONE : View.VISIBLE);
+        if (raidMode) {
+            updateRaid(sp);
+            return;
+        }
+
         for (int i = 0; i < 4; i++) {
             if (lv[i] != shownLevel[i]) {
                 shownLevel[i] = lv[i];
@@ -1360,15 +1856,103 @@ public class MainService extends Service {
             refreshKeys(i);
         }
 
-        SharedPreferences sp = Prefs.get(this);
         int mode = sp.getBoolean(Prefs.AT_ALL, false) ? 1 : 0;
         if (mode != shownMode) {
             shownMode = mode;
             modeChip.setText(mode == 1 ? "Tap: all keys together" : "Tap: one by one");
         }
-        for (Object[] a : adjusters) setIf((TextView) a[0], sp.getInt((String) a[1], (Integer) a[2]) + " ms");
-        String l = State.logTail(1);
-        setIf(lastLog, l.isEmpty() ? "-" : l);
+    }
+
+    private void updateRaid(SharedPreferences sp) {
+        int lv = raidLevel();
+        if (lv != shownRaid) {
+            shownRaid = lv;
+            raidCard.setBackground(rounded(lv == 1 ? CARD_ON : (lv == 2 ? CARD_WAIT : START), 10));
+        }
+        setIf(raidTitle, "Raid  " + (State.raidOn ? "ON" : "OFF"));
+        int missing = missingStep(sp);
+        setIf(raidSt, raidText(missing));
+        askBox.setVisibility(State.raidAsks ? View.VISIBLE : View.GONE);
+
+        // the lines of the steps: what is set, or what is happening now
+        boolean on = State.raidOn && !State.raidAsks, enter = Prefs.flag(sp, Prefs.RAID_ENTER, true);
+        int now = on ? State.raidStep : 0;
+        String plan = RaidEngine.plan(sp);
+        int times = Prefs.num(sp, Prefs.UP_TIMES, Prefs.D_UP_TIMES), ups = State.raidUps;
+        String up = Keys.name(Prefs.num(sp, Prefs.UP_KEY, Prefs.D_UP_KEY));
+
+        boolean noR = !placed(sp, Prefs.R), noE = enter && !placed(sp, Prefs.E);
+        showStep(1, now, noR ? "Set its spot first" : now == 1 && !State.raidStatus.isEmpty() ? State.raidStatus
+                : "Then wait " + Prefs.seconds(Prefs.num(sp, Prefs.RAID_WAIT, Prefs.D_RAID_WAIT)), noR);
+        showStep(2, now, (!raid.isTesting() ? "" : KeyEngine.blocked() != null ? KeyEngine.blocked() + ": " : "Testing: ") + Keys.name(Prefs.num(sp, Prefs.RAID_WALK_KEY, Prefs.D_RAID_WALK_KEY))
+                + " for " + Prefs.seconds(Prefs.num(sp, Prefs.RAID_WALK, Prefs.D_RAID_WALK)), false);
+        showStep(3, now, plan.isEmpty() ? "Choose what to do here" : noE ? "Set the spot of Enter Bunker" : plan
+                + (now == 3 && enter ? " " + State.enterPresses + "x" : ""), plan.isEmpty() || noE);
+        showStep(4, now, times == 0 ? "Off" : now == 3 && ups < 0 ? up + ", after the first bunker"
+                : now == 3 ? up + ", " + Math.min(ups, times) + " of " + times + " done"
+                : up + ", " + (times == 1 ? "once" : times + " times, every "
+                        + Prefs.seconds(Prefs.num(sp, Prefs.UP_EVERY, Prefs.D_UP_EVERY))), false);
+
+        if (openStep == 1) {
+            setIf(setR, noR ? "Set" : "Change");
+            setR.setTextColor(noR ? NEEDS : Color.WHITE);
+        } else if (openStep == 2) {
+            setIf(testChip, raid.isTesting() ? "Stop" : "Test walk");
+            setIf(walkKeyChip, Keys.name(Prefs.num(sp, Prefs.RAID_WALK_KEY, Prefs.D_RAID_WALK_KEY)));
+        } else if (openStep == 3) {
+            shownRaidHold = fillKeys(raidHold, Prefs.RAID_HOLD, "Raid Hold", shownRaidHold);
+            shownRaidTap = fillKeys(raidTap, Prefs.RAID_TAP, "Raid Tap", shownRaidTap);
+            int taps = Prefs.keys(sp, Prefs.RAID_TAP).size();
+            tapEveryRow.setVisibility(taps > 0 ? View.VISIBLE : View.GONE);
+            raidTapMode.setVisibility(taps > 1 ? View.VISIBLE : View.GONE);
+            setIf(raidTapMode, Prefs.flag(sp, Prefs.RAID_TAP_ALL, false) ? "Tap: all keys together" : "Tap: one by one");
+            enterSwitch.setTicked(enter);
+            setIf(raidEnterKey, Keys.name(sp.getInt(Prefs.ENTER_KEY, Prefs.D_ENTER_KEY)));
+            setIf(setE, noE ? "Set" : "Change");
+            setE.setTextColor(noE ? NEEDS : Color.WHITE);
+            spotERow.setVisibility(enter ? View.VISIBLE : View.GONE);
+            raidEnterKey.setVisibility(enter ? View.VISIBLE : View.GONE);
+        } else if (openStep == 4) {
+            setIf(upKeyChip, up);
+            upEveryRow.setVisibility(times > 1 ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Draw one step. now = the step Raid is doing (0 = none). needs = this step has to be set up first. */
+    private void showStep(int n, int now, String line, boolean needs) {
+        Step s = steps[n];
+        int look;
+        if (n == 4) {
+            int times = Prefs.num(Prefs.get(this), Prefs.UP_TIMES, Prefs.D_UP_TIMES);
+            look = now != 3 || times == 0 || State.raidUps < 0 ? 0 : State.raidUps < times ? 1 : 2;
+        } else {
+            look = now == n || n == 2 && raid.isTesting() ? 1 : now > n && n >= State.raidFrom ? 2 : 0;
+        }
+        if (look != s.shown) {
+            s.shown = look;
+            s.box.setBackground(rounded(look == 1 ? CARD_ON : CARD_OFF, 10));
+            s.num.setText(look == 2 ? "\u2713" : String.valueOf(n));
+            s.num.setBackground(rounded(look == 1 ? Color.WHITE : look == 2 ? BTN_GREEN : NUM_BG, 11));
+            s.num.setTextColor(look == 1 ? CARD_ON : Color.WHITE);
+        }
+        setIf(s.line, line);
+        s.line.setTextColor(needs ? NEEDS : look == 1 ? Color.WHITE : SOFT);
+        boolean open = openStep == n;
+        s.more.setVisibility(open ? View.VISIBLE : View.GONE);
+        s.arrow.setTicked(open); // points up when it is open
+    }
+
+    /** The line on the Raid button. */
+    private String raidText(int missing) {
+        if (!State.raidOn) return missing > 0 ? "Set up step " + missing + " first" : "Tap to start";
+        if (State.raidStep == 0) return State.raidStatus; // it isn't sure yet, and says why
+        String wait = KeyEngine.blocked();
+        if (wait != null) return wait;
+        if (!State.capturing) return "Waiting for screen capture";
+        if (!State.againProblem.isEmpty()) return State.againProblem;
+        if (State.raidAsks) return "Answer below to go on";
+        if (State.enterOn && State.enterTrouble) return "Enter: " + State.enterStatus;
+        return (State.raidCount > 0 && State.raidStep > 1 ? "Raid " + State.raidCount + " \u00B7 " : "") + State.raidStatus;
     }
 
     /** What is missing before keys can be pressed, or "". */
@@ -1384,10 +1968,12 @@ public class MainService extends Service {
 
     // ================================================================== the small bar
 
+    private static final int RAID = 4;
     private LinearLayout mini;
     private WindowManager.LayoutParams lpMini;
-    private final TextView[] miniBtn = new TextView[4];
-    private final int[] miniShown = { -1, -1, -1, -1 };
+    /** Enter, Walk, Hold, Tap. In Raid mode there is only one: Raid. */
+    private final TextView[] miniBtn = new TextView[5];
+    private final int[] miniShown = { -1, -1, -1, -1, -1 };
     private boolean minimized = false;
 
     private void minimizePanel() {
@@ -1404,19 +1990,21 @@ public class MainService extends Service {
         mini.setBackground(rounded(BG_PANEL, MINI_H / 2f + 4)); // round ends
         GlyphView grip = new GlyphView(this, GlyphView.GRIP, TXT_SEC, 0x00000000, MINI_H);
         mini.addView(grip);
-        for (int i = 0; i < 4; i++) {
+        Arrays.fill(miniBtn, null);
+        boolean raidMode = Prefs.get(this).getBoolean(Prefs.RAID_MODE, false);
+        for (int i = raidMode ? RAID : 0; i < (raidMode ? RAID + 1 : RAID); i++) {
             final int k = i;
-            TextView b = chip(NAMES[i], 14, CARD_OFF, Color.WHITE);
-            b.setPadding(dp(12), 0, dp(12), 0);
+            TextView b = chip(i == RAID ? "Raid" : NAMES[i], 14, CARD_OFF, Color.WHITE);
+            b.setPadding(dp(i == RAID ? 18 : 12), 0, dp(i == RAID ? 18 : 12), 0);
             b.setBackground(rounded(CARD_OFF, MINI_H / 2f)); // pill
             b.setMinHeight(dp(MINI_H));
             b.setHeight(dp(MINI_H));
             b.setOnClickListener(v -> {
                 haptic(v);
-                if (k == 0) toggleEnter(); else toggleList(k);
+                if (k == RAID) toggleRaid(); else if (k == 0) toggleEnter(); else toggleList(k);
             });
             miniBtn[i] = b;
-            mini.addView(b, wrap(i == 0 ? 2 : 4));
+            mini.addView(b, wrap(i == 0 || i == RAID ? 2 : 4));
         }
         GlyphView open = new GlyphView(this, GlyphView.OPEN, Color.WHITE, BTN, MINI_H);
         open.setRound(true);
@@ -1440,13 +2028,42 @@ public class MainService extends Service {
         updateMini(lv);
     }
 
+    private LinearLayout ask;
+
+    /** The question below the small bar, only while Raid asks. */
+    private void updateAsk() {
+        boolean want = mini != null && State.raidAsks;
+        if (!want) {
+            removeWindow(ask);
+            ask = null;
+            return;
+        }
+        if (ask != null || mini.getHeight() == 0) return;
+        ask = new LinearLayout(this);
+        ask.setOrientation(LinearLayout.VERTICAL);
+        ask.setPadding(dp(12), dp(9), dp(12), dp(12));
+        GradientDrawable d = rounded(BG_PANEL, 14);
+        d.setStroke(dp(1), NEEDS);
+        ask.setBackground(d);
+        fillAsk(ask);
+        int gap = dp(6), y = lpMini.y + mini.getHeight() + gap, high = dp(90);
+        if (y + high > realSize().y) y = lpMini.y - high - gap; // no room below
+        WindowManager.LayoutParams lp = overlayParams(lpMini.x, y, dp(250), ViewGroup.LayoutParams.WRAP_CONTENT);
+        final LinearLayout a = ask;
+        if (addWindow(a, lp)) a.post(() -> keepOnScreen(a, lp));
+        else ask = null;
+    }
+
     private void updateMini(int[] lv) {
+        updateAsk();
         if (mini == null) return;
-        for (int i = 0; i < 4; i++) {
-            if (lv[i] == miniShown[i]) continue;
-            miniShown[i] = lv[i];
-            miniBtn[i].setBackground(rounded(lv[i] == 1 ? BTN_GREEN : (lv[i] == 2 ? 0xFFB26A00 : CARD_OFF), MINI_H / 2f));
-            miniBtn[i].setTextColor(lv[i] == 0 ? 0xFF9E9E9E : Color.WHITE);
+        for (int i = 0; i <= RAID; i++) {
+            if (miniBtn[i] == null) continue;
+            int now = i == RAID ? raidLevel() : lv[i];
+            if (now == miniShown[i]) continue;
+            miniShown[i] = now;
+            miniBtn[i].setBackground(rounded(now == 1 ? BTN_GREEN : (now == 2 ? 0xFFB26A00 : CARD_OFF), MINI_H / 2f));
+            miniBtn[i].setTextColor(now == 0 ? 0xFF9E9E9E : Color.WHITE);
         }
     }
 
@@ -1458,14 +2075,13 @@ public class MainService extends Service {
         }
         removeWindow(mini);
         mini = null;
+        updateAsk();
         minimized = false;
         Prefs.get(this).edit().putBoolean(Prefs.PANEL_MIN, false).apply();
         savePanelPos();
         addWindow(panel, panelLp);
         panel.post(() -> keepOnScreen(panel, panelLp));
-        Arrays.fill(shownLevel, -1);
-        Arrays.fill(shownKeys, null);
-        shownMode = -1;
+        redrawAll();
         updatePanel();
     }
 
@@ -1498,6 +2114,7 @@ public class MainService extends Service {
         head.addView(cancel, wrap(6));
         picker.addView(head);
 
+        SharedPreferences sp = Prefs.get(this);
         for (int[] kRow : Keys.ROWS) {
             LinearLayout r = row();
             r.setGravity(Gravity.CENTER);
@@ -1537,8 +2154,10 @@ public class MainService extends Service {
         picker = null;
     }
 
-    // ================================================================== placing E
+    // ================================================================== placing E and R
 
+    /** The spot whose marker is shown now. */
+    private Prefs.Spot placing = Prefs.E;
     private SpotMarker marker;
     private WindowManager.LayoutParams markerLp;
     private boolean panelHiddenForEdit = false;
@@ -1550,8 +2169,10 @@ public class MainService extends Service {
     private boolean enterWasOn = false;
     private boolean picking = false;
 
-    private void startEdit() {
+    private void startEdit(Prefs.Spot spot) {
         if (marker != null || picking) return;
+        if (Prefs.get(this).getBoolean(Prefs.RAID_MODE, false)) allOff(); // Raid stays off afterwards: turning it on makes you walk
+        placing = spot;
         enterWasOn = State.enterOn;
         State.setEnter(false); // no key presses while you are placing E
         hidePicker();
@@ -1568,9 +2189,7 @@ public class MainService extends Service {
         hideToolbar();
         if (panelHiddenForEdit && panel != null) addWindow(panel, panelLp);
         panelHiddenForEdit = false;
-        Arrays.fill(shownLevel, -1);
-        Arrays.fill(shownKeys, null);
-        shownMode = -1;
+        redrawAll();
         boolean restore = enterWasOn;
         enterWasOn = false;
         if (restore && !State.enterOn) toggleEnter();
@@ -1586,12 +2205,12 @@ public class MainService extends Service {
         toolbar.setBackground(rounded(BG_PANEL, 12));
         LinearLayout r1 = row();
         TextView tt = text(13, Color.WHITE, true);
-        tt.setText("\u2630  Place E");
+        tt.setText("\u2630  " + placing.button + " (" + placing.letter + ")");
         tt.setPadding(0, dp(8), dp(10), dp(8));
         tbPick = chip("Pick color", 13, BTN, Color.WHITE);
         tbPick.setCompoundDrawablePadding(dp(6));
         tbPick.setOnClickListener(v -> { haptic(v); pickColorFromEdit(); });
-        GradientDrawable swatch = rounded(0xFF000000 | Prefs.enterColor(Prefs.get(this)), 3);
+        GradientDrawable swatch = rounded(0xFF000000 | placing.colorOf(Prefs.get(this)), 3);
         swatch.setStroke(dp(1), Color.WHITE);
         swatch.setSize(dp(16), dp(16));
         tbPick.setCompoundDrawablesWithIntrinsicBounds(swatch, null, null, null);
@@ -1602,8 +2221,9 @@ public class MainService extends Service {
         r1.addView(done, wrap(6));
         toolbar.addView(r1);
         TextView hint = text(12, TXT_SEC, false);
-        hint.setText("Drag E so its little window is on plain green of the Enter Bunker button, not on a letter.\n"
-                + "The green is set already. If Enter doesn't react, tap Pick color while Enter Bunker is showing.");
+        hint.setText("Drag " + placing.letter + " onto plain green of the " + placing.button + " button, not on a letter."
+                + (placing == Prefs.R ? " Use the lower half: after a win the button sits a little lower." : "")
+                + "\nNothing happens in the game? Tap Pick color while the green button is showing.");
         toolbar.addView(hint, fill(4));
         Point real = realSize();
         int w = Math.min(dp(340), real.x - dp(16));
@@ -1619,11 +2239,12 @@ public class MainService extends Service {
         toolbar = null;
     }
 
-    /** E and the toolbar are hidden for a moment, or they would be in the picture. */
+    /** The marker and the toolbar are hidden for a moment, or they would be in the picture. */
     private void pickColorFromEdit() {
         if (picking || marker == null) return;
         picking = true;
-        hideMarker(); // also saves E, so the color is picked where it is now
+        pickFor = placing;
+        hideMarker(); // also saves it, so the color is picked where it is now
         hideToolbar();
         main.postDelayed(() -> {
             boolean wasCapturing = State.capturing;
@@ -1645,11 +2266,11 @@ public class MainService extends Service {
                     }
                 }
             }, 150);
-        }, 250); // time for the screen to be drawn without E
+        }, 250); // time for the screen to be drawn without the marker
     }
 
     /**
-     * E: a ring with a little window in the middle, because it matters exactly what is under it. The window is about as big
+     * E or R: a ring with a little window in the middle, because it matters exactly what is under it. The window is about as big
      * as the spot that is watched.
      */
     private final class SpotMarker extends View {
@@ -1661,7 +2282,7 @@ public class MainService extends Service {
             paint.setTypeface(Typeface.DEFAULT_BOLD);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12, getResources().getDisplayMetrics()));
-            setContentDescription("E: the spot on the Enter Bunker button");
+            setContentDescription(placing.letter + ": the spot on the " + placing.button + " button");
         }
 
         @Override
@@ -1682,7 +2303,7 @@ public class MainService extends Service {
             canvas.drawCircle(m, m, in, paint);
             paint.setStyle(Paint.Style.FILL);
             // the letter in the middle of the ring, above the window
-            canvas.drawText("E", m, (line + m - in) / 2 - (paint.ascent() + paint.descent()) / 2, paint);
+            canvas.drawText(placing.letter, m, (line + m - in) / 2 - (paint.ascent() + paint.descent()) / 2, paint);
         }
     }
 
@@ -1691,11 +2312,13 @@ public class MainService extends Service {
         SharedPreferences sp = Prefs.get(this);
         Point real = realSize();
         int size = dp(50);
-        int[] spot = Prefs.enterSpot(sp);
-        boolean known = spot != null && sp.getInt(Prefs.ENTER_SW, -1) == real.x && sp.getInt(Prefs.ENTER_SH, -1) == real.y;
-        // not placed for this screen size: start at the bottom centre, where the button usually appears
-        int x = known ? sp.getInt(Prefs.ENTER_MX, spot[0] - size / 2) : real.x * 2 / 5 - size / 2;
-        int y = known ? sp.getInt(Prefs.ENTER_MY, spot[1] - size / 2) : real.y * 3 / 4 - size / 2;
+        int[] spot = placing.at(sp);
+        boolean known = spot != null && sp.getInt(placing.sw, -1) == real.x && sp.getInt(placing.sh, -1) == real.y;
+        // not placed for this screen size: start where the button usually appears
+        // (the window with Raid Again is in the middle of the screen, also on a wide phone)
+        float startX = placing == Prefs.R ? real.x / 2f + (placing.startX - 0.5f) * real.y * 16 / 9 : real.x * placing.startX;
+        int x = known ? sp.getInt(placing.mx, spot[0] - size / 2) : Math.round(startX) - size / 2;
+        int y = known ? sp.getInt(placing.my, spot[1] - size / 2) : Math.round(real.y * placing.startY) - size / 2;
         markerLp = overlayParams(Math.max(0, Math.min(real.x - size, x)), Math.max(0, Math.min(real.y - size, y)), size, size);
         marker = new SpotMarker();
         makeDraggable(marker, marker, markerLp, this::saveMarker);
@@ -1716,12 +2339,12 @@ public class MainService extends Service {
         marker.getLocationOnScreen(loc);
         Point real = realSize();
         Prefs.get(this).edit()
-                .putInt(Prefs.ENTER_X, loc[0] + marker.getWidth() / 2)
-                .putInt(Prefs.ENTER_Y, loc[1] + marker.getHeight() / 2)
-                .putInt(Prefs.ENTER_MX, markerLp.x)
-                .putInt(Prefs.ENTER_MY, markerLp.y)
-                .putInt(Prefs.ENTER_SW, real.x)
-                .putInt(Prefs.ENTER_SH, real.y)
+                .putInt(placing.x, loc[0] + marker.getWidth() / 2)
+                .putInt(placing.y, loc[1] + marker.getHeight() / 2)
+                .putInt(placing.mx, markerLp.x)
+                .putInt(placing.my, markerLp.y)
+                .putInt(placing.sw, real.x)
+                .putInt(placing.sh, real.y)
                 .apply();
     }
 

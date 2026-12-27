@@ -188,14 +188,14 @@ public final class Helper {
         String text = "";
     }
 
-    private static Answer call(int code, int value) {
+    private static Answer call(int code, int... values) {
         Answer a = new Answer();
         IBinder b = svc;
         if (b == null) return a;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(KeyService.DESCRIPTOR);
-            data.writeInt(value);
+            for (int v : values) data.writeInt(v);
             if (!b.transact(code, data, reply, 0)) return a;
             reply.readException();
             a.ok = reply.readInt() == 1;
@@ -279,6 +279,18 @@ public final class Helper {
     }
 
     static boolean up(int code) { return ready() && call(KeyService.UP, code).ok; }
+
+    /** Tap there like a finger (screen position). Returns after about 100 ms. */
+    static boolean tap(int x, int y) {
+        Answer a = call(KeyService.TAP, x, y);
+        if (!a.ok && svc != null) {
+            State.log("The tap was refused: " + a.text);
+            if (a.text.contains("INJECT_EVENTS")) {
+                State.log("Xiaomi: turn on \"USB debugging (Security settings)\" in Developer options, then start Shizuku again");
+            }
+        }
+        return a.ok;
+    }
 
     /** The keyboard is gone although nobody unplugged it: plug it in again. */
     private static void broken() {

@@ -11,7 +11,7 @@ import android.view.View;
 public class GlyphView extends View {
 
     /** OPEN = arrow down: opens the panel. */
-    public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3;
+    public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3, SWITCH = 4;
 
     private final int kind, sizePx;
     private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -19,7 +19,7 @@ public class GlyphView extends View {
     private final RectF rect = new RectF();
     private final Path path = new Path();
     private final float density;
-    private boolean round = false;
+    private boolean round = false, ticked = false;
 
     public GlyphView(Context c, int kind, int color, int bgColor, float sizeDp) {
         super(c);
@@ -41,6 +41,13 @@ public class GlyphView extends View {
         invalidate();
     }
 
+    /** SWITCH: on or off. OPEN: points up instead of down. */
+    public void setTicked(boolean on) {
+        if (ticked == on) return;
+        ticked = on;
+        invalidate();
+    }
+
     /** Change the background (the ✕ turns bright red while it waits for the second tap). */
     public void setBgColor(int color) {
         bg.setColor(color);
@@ -49,13 +56,13 @@ public class GlyphView extends View {
 
     @Override
     protected void onMeasure(int w, int h) {
-        setMeasuredDimension(sizePx, sizePx);
+        setMeasuredDimension(kind == SWITCH ? Math.round(38 * density) : sizePx, sizePx);
     }
 
     @Override
     protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight();
-        if (bg.getColor() >>> 24 != 0) {
+        if (bg.getColor() >>> 24 != 0 && kind != SWITCH) {
             if (round) {
                 c.drawCircle(w / 2f, h / 2f, Math.min(w, h) / 2f, bg);
             } else {
@@ -74,9 +81,10 @@ public class GlyphView extends View {
             case OPEN:
                 // a little above the middle, which looks centred inside a circle
                 path.reset();
-                path.moveTo(w * 0.34f, h * 0.43f);
-                path.lineTo(w * 0.5f, h * 0.59f);
-                path.lineTo(w * 0.66f, h * 0.43f);
+                float side = ticked ? 0.57f : 0.43f;
+                path.moveTo(w * 0.34f, h * side);
+                path.lineTo(w * 0.5f, h * (1.02f - side));
+                path.lineTo(w * 0.66f, h * side);
                 c.drawPath(path, fg);
                 break;
             case GRIP:
@@ -88,6 +96,15 @@ public class GlyphView extends View {
                     c.drawCircle(w * 0.4f, y, r, dot);
                     c.drawCircle(w * 0.6f, y, r, dot);
                 }
+                break;
+            case SWITCH:
+                float th = 10 * density, tw = 18 * density;
+                Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+                track.setColor(ticked ? 0xFF43A047 : 0xFF555555);
+                rect.set(w / 2f - tw, h / 2f - th, w / 2f + tw, h / 2f + th);
+                c.drawRoundRect(rect, th, th, track);
+                track.setColor(fg.getColor());
+                c.drawCircle(w / 2f + (ticked ? tw - th : th - tw), h / 2f, th - 2 * density, track);
                 break;
             default:
                 break;
