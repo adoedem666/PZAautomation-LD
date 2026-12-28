@@ -88,7 +88,7 @@ public class MainService extends Service {
 
     public static volatile MainService instance;
 
-    private final Handler main = new Handler(Looper.getMainLooper());
+    final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
     private KeyEngine keys;
     private RaidEngine raid;
@@ -179,6 +179,7 @@ public class MainService extends Service {
     /** Turn everything off, lift the keys, close the panel, stop the service. */
     public void stopEverything() {
         State.stopAll();
+        State.setCursor(false);
         main.post(this::removeAllOverlays);
         stopSelf();
     }
@@ -187,6 +188,7 @@ public class MainService extends Service {
     public void onDestroy() {
         alive = false;
         State.stopAll();
+        State.setCursor(false);
         try {
             ((DisplayManager) getSystemService(DISPLAY_SERVICE)).unregisterDisplayListener(displayListener);
             Prefs.get(this).unregisterOnSharedPreferenceChangeListener(prefListener);
@@ -297,7 +299,7 @@ public class MainService extends Service {
         }
     }
 
-    private Point realSize() {
+    Point realSize() {
         readDisplay();
         synchronized (sizeLock) {
             return new Point(dispW, dispH);
@@ -952,11 +954,11 @@ public class MainService extends Service {
                 && !(State.enterOn && State.enterTrouble) ? 1 : 2;
     }
 
-    private int dp(float v) {
+    int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    private WindowManager.LayoutParams overlayParams(int x, int y, int w, int h) {
+    WindowManager.LayoutParams overlayParams(int x, int y, int w, int h) {
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 w, h,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -973,7 +975,7 @@ public class MainService extends Service {
         return lp;
     }
 
-    private boolean addWindow(View v, WindowManager.LayoutParams lp) {
+    boolean addWindow(View v, WindowManager.LayoutParams lp) {
         try {
             wm.addView(v, lp);
             return true;
@@ -990,7 +992,8 @@ public class MainService extends Service {
         @Override
         public boolean dispatchTouchEvent(MotionEvent e) {
             if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
-                touchedOutside();
+                // (Android only tells the place when it was a window of this app)
+                if (cursor == null || !cursor.covers(e.getRawX(), e.getRawY())) touchedOutside();
                 return true;
             }
             return super.dispatchTouchEvent(e);
@@ -1004,7 +1007,7 @@ public class MainService extends Service {
      * quick look at the notifications could go unnoticed, and then the game would think that all keys are up.
      */
     private void touchedOutside() {
-        if (lookPending || !State.anyOn()) return;
+        if (lookPending || !State.needsGame()) return;
         lookPending = true;
         main.postDelayed(State::wake, 120); // it may take a moment until the other window is there
         main.postDelayed(() -> {
@@ -1030,6 +1033,66 @@ public class MainService extends Service {
         int v = asking ? View.GONE : View.VISIBLE;
         if (panel != null) panel.setVisibility(v);
         if (mini != null) mini.setVisibility(v);
+        showCursor();
+    }
+
+    // ---- the cursor
+
+    private CursorPad cursor;
+    /** The mouse is being plugged in or out. */
+    private boolean cursorBusy = false;
+    /** The buttons for it: on the panel and on the small bar. */
+    private GlyphView cursorBtn, cursorMini;
+
+    private GlyphView cursorButton(float sizeDp) {
+        GlyphView b = new GlyphView(this, GlyphView.CURSOR, Color.WHITE, cursorColor(), sizeDp);
+        b.setContentDescription("Cursor on or off");
+        b.setOnClickListener(v -> { haptic(v); toggleCursor(); });
+        return b;
+    }
+
+    private int cursorColor() { return !State.cursorOn ? BTN : State.inGame ? BTN_GREEN : 0xFFB26A00; }
+
+    private void toggleCursor() {
+        if (cursorBusy) return;
+        final boolean on = !State.cursorOn;
+        if (on && Build.VERSION.SDK_INT < CursorPad.MIN_SDK) {
+            toast("The cursor needs Android 14 or newer. This phone has Android " + Build.VERSION.RELEASE + ".");
+            return;
+        }
+        if (on && !Helper.ok()) {
+            toast(helperText(Helper.step(this)));
+            return;
+        }
+        cursorBusy = true;
+        if (!on) State.setCursor(false);
+        new Thread(() -> {
+            boolean ok = true;
+            if (on) ok = Helper.plugMouse();
+            else Helper.unplugMouse();
+            final boolean done = ok;
+            main.post(() -> {
+                cursorBusy = false;
+                if (!alive) return; // \u2715 meanwhile
+                if (done) State.setCursor(on);
+                else toast("This phone doesn't allow the virtual mouse. The log says why.");
+                updatePanel();
+            });
+        }, "cursor").start();
+        updatePanel();
+    }
+
+    /** The touchpad is there while the cursor is on and Roblox is in front, but not while you place E or R. */
+    private void showCursor() {
+        boolean on = State.cursorOn && State.inGame && !asking && marker == null && !picking;
+        if (on && cursor == null) cursor = new CursorPad(this, wm);
+        if (cursor != null) {
+            cursor.show(on);
+            cursor.makeRoom(minimized || panelHiddenForEdit ? null : panel, panelLp);
+        }
+        int color = cursorColor();
+        if (cursorBtn != null) cursorBtn.setBgColor(color);
+        if (cursorMini != null) cursorMini.setBgColor(color);
     }
 
     /** The phone was turned: keep everything on the screen. */
@@ -1041,22 +1104,23 @@ public class MainService extends Service {
             updateScrollCap();
             if (panel != null && !minimized && !panelHiddenForEdit) panel.post(() -> keepOnScreen(panel, panelLp));
             if (mini != null) mini.post(() -> keepOnScreen(mini, lpMini));
+            if (cursor != null) cursor.keepOnScreen();
         });
     }
 
-    private void removeWindow(View v) {
+    void removeWindow(View v) {
         if (v == null || wm == null) return;
         try { wm.removeView(v); } catch (Exception ignored) { }
     }
 
-    private GradientDrawable rounded(int color, float radiusDp) {
+    GradientDrawable rounded(int color, float radiusDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(dp(radiusDp));
         return d;
     }
 
-    private TextView chip(String text, float sp, int bg, int fg) {
+    TextView chip(String text, float sp, int bg, int fg) {
         TextView b = new TextView(this);
         b.setText(text);
         b.setTextSize(sp);
@@ -1079,7 +1143,7 @@ public class MainService extends Service {
         return b;
     }
 
-    private TextView text(float sp, int color, boolean bold) {
+    TextView text(float sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setTextSize(sp);
         t.setTextColor(color);
@@ -1087,27 +1151,27 @@ public class MainService extends Service {
         return t;
     }
 
-    private LinearLayout row() {
+    LinearLayout row() {
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
         return r;
     }
 
-    private LinearLayout.LayoutParams fill(int topDp) {
+    LinearLayout.LayoutParams fill(int topDp) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(topDp);
         return lp;
     }
 
-    private LinearLayout.LayoutParams weight(int leftDp) {
+    LinearLayout.LayoutParams weight(int leftDp) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         lp.leftMargin = dp(leftDp);
         return lp;
     }
 
-    private LinearLayout.LayoutParams wrap(int leftDp) {
+    LinearLayout.LayoutParams wrap(int leftDp) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(leftDp);
@@ -1118,11 +1182,11 @@ public class MainService extends Service {
         if (!s.contentEquals(t.getText())) t.setText(s);
     }
 
-    private static void haptic(View v) {
+    static void haptic(View v) {
         try { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); } catch (Exception ignored) { }
     }
 
-    private void keepOnScreen(View v, WindowManager.LayoutParams lp) {
+    void keepOnScreen(View v, WindowManager.LayoutParams lp) {
         if (v == null || lp == null || wm == null || v.getWidth() == 0) return;
         Point real = realSize();
         int nx = Math.max(0, Math.min(lp.x, real.x - v.getWidth()));
@@ -1134,7 +1198,7 @@ public class MainService extends Service {
         }
     }
 
-    private void makeDraggable(View handle, final View window, final WindowManager.LayoutParams lp, final Runnable onDrop) {
+    void makeDraggable(View handle, final View window, final WindowManager.LayoutParams lp, final Runnable onDrop) {
         handle.setOnTouchListener(new View.OnTouchListener() {
             float downX, downY;
             int startX, startY;
@@ -1367,8 +1431,8 @@ public class MainService extends Service {
     }
 
     /** How a value is written: ms, s (saved as ms) or x (a number). */
-    private static String show(int v, String unit) {
-        return "s".equals(unit) ? Prefs.seconds(v) : "x".equals(unit) ? String.valueOf(v) : v + " " + unit;
+    static String show(int v, String unit) {
+        return "s".equals(unit) ? Prefs.seconds(v) : "x".equals(unit) ? String.valueOf(v) : "%".equals(unit) ? v + "%" : v + " " + unit;
     }
 
     private void adjustRow(LinearLayout parent, String label, String key, int def, int[] steps) {
@@ -1393,7 +1457,7 @@ public class MainService extends Service {
     }
 
     /** \u2212 or +. Hold it down to go on quickly. */
-    private TextView stepButton(String sign, int dir, TextView val, String label, String key, int def, int[] steps, String unit) {
+    TextView stepButton(String sign, int dir, TextView val, String label, String key, int def, int[] steps, String unit) {
         TextView b = chip(sign, 16, BTN, Color.WHITE);
         b.setMinWidth(dp(42));
         b.setMinHeight(dp(36));
@@ -1653,10 +1717,11 @@ public class MainService extends Service {
         panel.setBackground(rounded(BG_PANEL, 14));
 
         LinearLayout head = row();
-        title = text(13, TXT_SEC, false);
+        title = text(12.5f, TXT_SEC, false);
+        title.setSingleLine(true);
         title.setMinHeight(dp(40));
         title.setGravity(Gravity.CENTER_VERTICAL);
-        title.setText("\u2630  PZAautomationKeyboard");
+        title.setText("\u2630 PZAautomationKeyboard");
         title.setPadding(dp(2), dp(6), dp(6), dp(6));
         GlyphView min = new GlyphView(this, GlyphView.MIN, Color.WHITE, BTN, 40);
         min.setOnClickListener(v -> { haptic(v); minimizePanel(); });
@@ -1679,8 +1744,10 @@ public class MainService extends Service {
             stopEverything();
         });
         head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(min, wrap(0));
-        head.addView(close, wrap(14));
+        cursorBtn = cursorButton(40);
+        head.addView(cursorBtn, wrap(2));
+        head.addView(min, wrap(8));
+        head.addView(close, wrap(10));
         panel.addView(head);
 
         // the part below the title scrolls when it is taller than the screen
@@ -1782,6 +1849,8 @@ public class MainService extends Service {
     }
 
     private void removeAllOverlays() {
+        if (cursor != null) cursor.show(false);
+        cursorBtn = cursorMini = null;
         hidePicker();
         hideMarker();
         hideToolbar();
@@ -1796,6 +1865,7 @@ public class MainService extends Service {
 
     private void updatePanel() {
         if (panel == null) return;
+        showCursor();
         int[] lv = new int[4];
         for (int i = 0; i < 4; i++) lv[i] = level(i);
         if (minimized) {
@@ -2006,6 +2076,9 @@ public class MainService extends Service {
             miniBtn[i] = b;
             mini.addView(b, wrap(i == 0 || i == RAID ? 2 : 4));
         }
+        cursorMini = cursorButton(MINI_H);
+        cursorMini.setRound(true);
+        mini.addView(cursorMini, wrap(4));
         GlyphView open = new GlyphView(this, GlyphView.OPEN, Color.WHITE, BTN, MINI_H);
         open.setRound(true);
         open.setOnClickListener(v -> { haptic(v); restorePanel(); });

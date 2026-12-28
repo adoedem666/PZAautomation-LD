@@ -64,6 +64,14 @@ public final class Prefs {
         return p == 1 || !OF_NORMAL.contains(key) && !OF_RAID.contains(key) ? key : key + "@" + p;
     }
 
+    // ------------------------------------------------------------------ cursor
+    /** The touchpad: its place, its size (0 to 2), and how far the cursor goes (percent of how far your finger went). */
+    public static final String PAD_X = "pad_x", PAD_Y = "pad_y", PAD_SIZE = "pad_size", PAD_SPEED = "pad_speed";
+    /** The Click button: whether it is shown, and its place. */
+    public static final String PAD_CLICK = "pad_click", CLICK_X = "click_x", CLICK_Y = "click_y";
+    public static final int D_PAD_SIZE = 1, D_PAD_SPEED = 150;
+    public static final int[] PAD_SPEED_STEPS = { 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 350, 400, 500, 600 };
+
     // ------------------------------------------------------------------ spots
     /** A small spot on a button in the game that is watched for a colour. You place it with a marker. */
     public static final class Spot {

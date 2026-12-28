@@ -1,6 +1,6 @@
 # PZAautomationKeyboard (phone, no root)
 
-Presses **keyboard keys** in Roblox on your phone. No finger stays on the screen, so no touch can get stuck on a button, and you can touch the game while it runs. (Only Raid taps the screen: once, on Raid Again.) It is the LDPlayer version made for normal phones (Android 11 and up), and a separate app: it can be installed next to the touch version PZAautomation.
+Presses **keyboard keys** in Roblox on your phone. No finger stays on the screen, so no touch can get stuck on a button, and you can touch the game while it runs. (Only Raid taps the screen: once, on Raid Again. The cursor is a mouse, not a finger.) It is the LDPlayer version made for normal phones (Android 11 and up), and a separate app: it can be installed next to the touch version PZAautomation.
 
 It needs **[Shizuku](https://shizuku.rikka.app/)** (free, no root). Android doesn't let a normal app press keys in another app. Shizuku may start a small helper that can.
 
@@ -11,6 +11,7 @@ It needs **[Shizuku](https://shizuku.rikka.app/)** (free, no root). Android does
 | **Hold** | Holds 1-5 keys non-stop. | **Q** |
 | **Tap** | Taps 1-5 keys again and again, one by one or all together. Keys that Walk or Hold keep down are skipped. | every 200 ms, press 80 ms |
 | **Raid** | Plays raids by itself: taps Raid Again, waits for your friends, walks to the middle and fights there. It has its own keys. See [Raid mode](#raid-mode). | |
+| **Cursor** | A mouse cursor with a touchpad over the game, for aiming. Works next to everything else. Needs Android 14 or newer. See [Cursor](#cursor). | speed 150 % |
 
 ## Setup
 
@@ -36,6 +37,7 @@ It needs **[Shizuku](https://shizuku.rikka.app/)** (free, no root). Android does
 - **Preset 1 / 2 / 3**: Normal and Raid each have their own three. A preset of Normal has its own Walk, Hold and Tap keys. The Enter key, its spot (E) and **Times** are the same for all. The keys from before 1.2 are preset 1. Switching turns everything off first.
 - Tap the left side of a card to turn it on or off. Tap a **key** to change or remove it, **[+]** to add one.
 - **Times**: all times, and how Tap works. Hold **−** or **+** down to go on quickly.
+- The **arrow** turns the cursor on or off, also on the small bar.
 - **—** shrinks the panel to a small bar, the round **⌄** button opens it again. **✕** stops everything (tap it twice within 3 seconds).
 
 ## Raid mode
@@ -59,6 +61,21 @@ If the button is still green 4 seconds after the tap, it taps again. After three
 
 The log says `The tap was refused`? On Xiaomi, turn on **USB debugging (Security settings)** in Developer options and start Shizuku again.
 
+## Cursor
+
+Tap the **arrow** on the panel or on the small bar. The phone then has a mouse, and a touchpad comes up over the game.
+
+- **Slide** on the touchpad to move the cursor. It goes farther when you slide fast, and exactly when you slide slowly. A finger that rests a moment first moves it from the first pixel on.
+- **Tap** the touchpad: one click. Hold the round **Click** button: the mouse button stays down, and you can aim with the other thumb meanwhile.
+- Drag the touchpad and the Click button by their dots. The two sliders on the touchpad open its settings: speed, size, and Click button on or off.
+- The touchpad is only there while Roblox is in front. While the big panel lies where the Click button is, the button waits until the panel is small again.
+- Android shows no cursor while nothing moves it after a touch. It is still at the same place and comes back with the next move.
+- When you move the cursor, Android ends the touch of a finger that is on the game itself (like on its joystick). So walk with **Walk**, or move the thumbs one after the other.
+- **Android 13 and older** end every touch when a mouse moves, also the one on the touchpad. That is why it needs Android 14.
+- Keep the touchpad away from the Enter Bunker and Raid Again buttons, or the app can't see them. It tells you when you put it there.
+
+✕ turns the cursor off too. Switching between Normal, Raid and presets doesn't.
+
 ## Times
 
 | Setting | What it does | Default |
@@ -71,8 +88,9 @@ The log says `The tap was refused`? On Xiaomi, turn on **USB debugging (Security
 ## How it works
 
 - `KeyService` runs in a process of its own that Shizuku starts, with the rights of `adb shell`. It makes a virtual USB keyboard with `/dev/uhid`, the way [scrcpy](https://github.com/Genymobile/scrcpy) does it. (Roblox ignores keys that don't come from a keyboard, like those of `adb shell input`.)
+- The cursor is a virtual USB mouse made the same way. While a finger slides on the touchpad, an invisible window lies over the touchpad and catches the cursor. Otherwise Android would end the finger's touch when the cursor comes onto the touchpad.
 - For Raid Again the same helper sends one tap, like `adb shell input tap`. Before that it checks that Roblox is in front.
-- `Helper` is the app's side of it, `KeyEngine` decides which keys are down, `RaidEngine` goes through the steps of a raid. No key is pressed until Android lists the keyboard, plus 1 second for Roblox. The first keys of Walk and Hold are pressed once more a second later, in case they got lost.
+- `Helper` is the app's side of it, `KeyEngine` decides which keys are down, `RaidEngine` goes through the steps of a raid, `CursorPad` is the touchpad. No key is pressed until Android lists the keyboard, plus 1 second for Roblox. The first keys of Walk and Hold are pressed once more a second later, in case they got lost.
 - Enter looks at a spot of about 10 dp under E in a small copy of the screen (480 px), at every new picture. At least 60 % of the spot must be close to the picked color (red, green and blue each at most 40 away). After the key it waits until the color is gone: two pictures in a row and at least 0.1 s, not counting the first 0.2 s after the press. The screen is only copied while Enter or Raid is on, and no picture is saved or sent anywhere.
 
 ## Build

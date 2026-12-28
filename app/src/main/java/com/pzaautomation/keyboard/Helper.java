@@ -60,13 +60,14 @@ public final class Helper {
         tryConnect();
     }
 
-    /** Lift all keys, unplug the keyboard and stop the helper. */
+    /** Lift all keys, unplug the keyboard and the mouse, and stop the helper. */
     static void disconnect() {
         wanted = false;
         startingSince = 0;
         final boolean had = svc != null;
         new Thread(() -> {
             unplug();
+            unplugMouse();
             svc = null;
             State.helperOk = false;
             if (!had) return;
@@ -126,6 +127,7 @@ public final class Helper {
                 State.helperOk = true;
                 State.log("The helper is ready (" + ("0".equals(uid) ? "root" : "adb shell") + ")");
                 State.wake();
+                if (State.cursorOn) new Thread(Helper::plugMouse).start(); // it was on before the helper stopped
             } catch (Throwable e) {
                 State.log("The helper doesn't answer: " + e);
             } finally {
@@ -291,6 +293,40 @@ public final class Helper {
         }
         return a.ok;
     }
+
+    // ------------------------------------------------------------------ the cursor
+
+    /** Plug the mouse in: Android shows a cursor. false = this phone doesn't allow it (the log says why). */
+    static boolean plugMouse() {
+        Answer a = call(KeyService.MOUSE_PLUG);
+        if (!a.ok && svc != null) State.log("This phone doesn't allow the virtual mouse: " + a.text);
+        return a.ok;
+    }
+
+    static void unplugMouse() { if (svc != null) call(KeyService.MOUSE_UNPLUG); }
+
+    /** Move the cursor (pixels). Doesn't wait for the helper, so the finger never waits either. */
+    static void moveMouse(int dx, int dy) { send(KeyService.MOUSE_MOVE, dx, dy); }
+
+    /** Press or let go of the left mouse button, where the cursor is. */
+    static void mouseButton(boolean down) { send(KeyService.MOUSE_BUTTON, down ? 1 : 0); }
+
+    /** Tell the helper something without waiting for an answer. These arrive in the order they were sent. */
+    private static void send(int code, int... values) {
+        IBinder b = svc;
+        if (b == null) return;
+        Parcel data = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(KeyService.DESCRIPTOR);
+            for (int v : values) data.writeInt(v);
+            b.transact(code, data, null, IBinder.FLAG_ONEWAY);
+        } catch (Throwable ignored) { // it just stopped (onServiceDisconnected comes too)
+        } finally {
+            data.recycle();
+        }
+    }
+
+    // ------------------------------------------------------------------
 
     /** The keyboard is gone although nobody unplugged it: plug it in again. */
     private static void broken() {

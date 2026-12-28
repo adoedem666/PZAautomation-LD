@@ -18,7 +18,6 @@ import android.view.InputEvent;
 import android.view.MotionEvent;
 
 import java.io.FileDescriptor;
-import java.io.InterruptedIOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
@@ -37,7 +36,7 @@ import java.util.concurrent.TimeUnit;
  * just plugged in. Linux removes it, and lifts all its keys, as soon as this process ends for whatever reason. And this
  * process ends when the app does. So no key can stay pressed.
  *
- * It can also tap once like a finger, for the Raid Again button.
+ * The cursor is a virtual mouse made the same way. And it can tap once like a finger, for the Raid Again button.
  *
  * (Sending keys through Android's InputManager works without a keyboard, but Roblox ignores those keys.)
  */
@@ -45,12 +44,13 @@ public final class KeyService extends Binder {
 
     static final String DESCRIPTOR = "com.pzaautomation.keyboard.KeyService";
     /** Raised whenever this class changes, so Shizuku starts the new one after an update. */
-    static final int VERSION = 3;
+    static final int VERSION = 4;
 
     /** What the keyboard is called. The app finds it in Android's list by this name. */
-    static final String NAME = "PZAautomation keyboard";
+    static final String NAME = "PZAautomation keyboard", MOUSE_NAME = "PZAautomation mouse";
 
     static final int HELLO = 1, PLUG = 2, UNPLUG = 3, DOWN = 4, UP = 5, RELEASE = 6, FOCUS = 7, TAP = 8;
+    static final int MOUSE_PLUG = 9, MOUSE_UNPLUG = 10, MOUSE_MOVE = 11, MOUSE_BUTTON = 12;
     /** Shizuku's own number for "stop". */
     private static final int DESTROY = 16777115;
 
@@ -71,7 +71,7 @@ public final class KeyService extends Binder {
             quit();
             return true;
         }
-        if (code < HELLO || code > TAP) return super.onTransact(code, data, reply, flags);
+        if (code < HELLO || code > MOUSE_BUTTON) return super.onTransact(code, data, reply, flags);
         data.enforceInterface(DESCRIPTOR);
         if (owner != -1 && Binder.getCallingUid() != owner) throw new SecurityException("not your keyboard");
         String text = "";
@@ -95,6 +95,13 @@ public final class KeyService extends Binder {
                 text = tap(data.readInt(), data.readInt());
                 ok = text.isEmpty();
                 break;
+            case MOUSE_PLUG:
+                text = plugMouse();
+                ok = text.isEmpty();
+                break;
+            case MOUSE_UNPLUG: unplugMouse(); break;
+            case MOUSE_MOVE: ok = moveMouse(data.readInt(), data.readInt()); break;
+            case MOUSE_BUTTON: ok = mouseButton(data.readInt() != 0); break;
             default: break;
         }
         if (reply != null) {
@@ -107,6 +114,7 @@ public final class KeyService extends Binder {
 
     private void quit() {
         try { unplug(); } catch (Throwable ignored) { }
+        try { unplugMouse(); } catch (Throwable ignored) { }
         System.exit(0);
     }
 
@@ -116,16 +124,12 @@ public final class KeyService extends Binder {
 
     /** Put the key down or lift it. false = that didn't work. */
     private synchronized boolean key(int code, boolean down) {
-        if (fd == null) return false;
+        if (keyboard == null) return false;
         if (held.contains(code) == down) return true;
         int usage = Keys.hid(code);
         if (usage == 0) return false;
         set(report, usage, down);
-        try {
-            writeReport();
-        } catch (Exception e) {
-            return false;
-        }
+        if (!keyboard.send(report)) return false;
         if (down) held.add(code); else held.remove(code);
         return true;
     }
@@ -136,8 +140,6 @@ public final class KeyService extends Binder {
 
     // ================================================================== the virtual keyboard
 
-    private static final int UHID_DESTROY = 1, UHID_STOP = 3, UHID_CREATE2 = 11, UHID_INPUT2 = 12;
-    private static final int UHID_EVENT_SIZE = 4380, BUS_USB = 3;
     /** Number of ordinary keys (HID usages 0 to 101), as on a normal keyboard. */
     private static final int KEYS = 102;
     /** One byte for Ctrl, Shift, Alt..., then one bit for every other key. */
@@ -168,7 +170,7 @@ public final class KeyService extends Binder {
     }
 
     /** null = not plugged in. */
-    private FileDescriptor fd;
+    private Device keyboard;
     private final byte[] report = new byte[REPORT_SIZE];
 
     /** The bit of this key in the report. */
@@ -178,15 +180,106 @@ public final class KeyService extends Binder {
         else report[bit >> 3] &= (byte) ~(1 << (bit & 7));
     }
 
-    static byte[] createMessage(String name) {
+    /** Plug the keyboard in. Android needs a moment to find it: see Helper.plug(). Returns "" or why it isn't possible. */
+    private synchronized String plug() {
+        unplug();
+        Device d = new Device();
+        String why = d.plug(NAME, 1, DESCRIPTION);
+        if (!why.isEmpty()) return why;
+        Arrays.fill(report, (byte) 0);
+        keyboard = d;
+        return "";
+    }
+
+    private synchronized void unplug() {
+        releaseAll();
+        held.clear();
+        if (keyboard != null) keyboard.unplug();
+        keyboard = null;
+    }
+
+    /** Linux removed a device, and that was not our doing. */
+    private synchronized void gone(Device d) {
+        if (keyboard == d) {
+            keyboard = null;
+            held.clear();
+        }
+        if (mouse == d) mouse = null;
+    }
+
+    // ================================================================== the virtual mouse (the cursor)
+
+    /** One byte for the buttons, then how far it moved: x and y, 2 bytes each. */
+    static final int MOUSE_REPORT_SIZE = 5;
+
+    static final byte[] MOUSE_DESCRIPTION = bytes(
+            0x05, 0x01,             // Generic Desktop
+            0x09, 0x02,             // Mouse
+            0xA1, 0x01,             // begin
+            0x09, 0x01,             //   pointer
+            0xA1, 0x00,             //   begin
+            0x05, 0x09,             //     buttons
+            0x19, 0x01, 0x29, 0x03, //     left, right, middle
+            0x15, 0x00, 0x25, 0x01, //     0 or 1
+            0x95, 0x03, 0x75, 0x01, 0x81, 0x02, // 3 bits
+            0x95, 0x01, 0x75, 0x05, 0x81, 0x01, // 5 bits that are left over
+            0x05, 0x01,             //     Generic Desktop
+            0x09, 0x30, 0x09, 0x31, //     x and y
+            0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, // -32767 to 32767
+            0x75, 0x10, 0x95, 0x02, 0x81, 0x06, // 2 numbers of 16 bits: how far it moved
+            0xC0, 0xC0);            // end
+
+    private Device mouse;
+    private boolean pressed = false;
+
+    static byte[] mouseReport(boolean left, int dx, int dy) {
+        return bytes(left ? 1 : 0, dx & 0xFF, dx >> 8 & 0xFF, dy & 0xFF, dy >> 8 & 0xFF);
+    }
+
+    private synchronized String plugMouse() {
+        unplugMouse();
+        Device d = new Device();
+        String why = d.plug(MOUSE_NAME, 2, MOUSE_DESCRIPTION);
+        if (why.isEmpty()) mouse = d;
+        return why;
+    }
+
+    private synchronized void unplugMouse() {
+        if (mouse == null) return;
+        if (pressed) mouse.send(mouseReport(false, 0, 0));
+        pressed = false;
+        mouse.unplug();
+        mouse = null;
+    }
+
+    private synchronized boolean moveMouse(int dx, int dy) {
+        dx = Math.max(-32767, Math.min(32767, dx));
+        dy = Math.max(-32767, Math.min(32767, dy));
+        return mouse != null && mouse.send(mouseReport(pressed, dx, dy));
+    }
+
+    private synchronized boolean mouseButton(boolean down) {
+        if (mouse == null) return false;
+        if (pressed == down) return true;
+        if (!mouse.send(mouseReport(down, 0, 0))) return false;
+        pressed = down;
+        return true;
+    }
+
+    // ================================================================== a virtual USB device (/dev/uhid)
+
+    private static final int UHID_DESTROY = 1, UHID_STOP = 3, UHID_CREATE2 = 11, UHID_INPUT2 = 12;
+    private static final int UHID_EVENT_SIZE = 4380, BUS_USB = 3;
+
+    static byte[] createMessage(String name, int product, byte[] description) {
         // struct uhid_create2_req: name[128] phys[64] uniq[64] rd_size bus vendor product version country rd_data
-        ByteBuffer b = ByteBuffer.allocate(280 + DESCRIPTION.length).order(ByteOrder.nativeOrder());
+        ByteBuffer b = ByteBuffer.allocate(280 + description.length).order(ByteOrder.nativeOrder());
         b.putInt(UHID_CREATE2);
         b.put(name.getBytes(StandardCharsets.US_ASCII));
         b.position(4 + 128 + 64 + 64);
-        b.putShort((short) DESCRIPTION.length).putShort((short) BUS_USB);
-        b.putInt(0x1209).putInt(0x0001).putInt(1).putInt(0); // pid.codes, their number for testing
-        b.put(DESCRIPTION);
+        b.putShort((short) description.length).putShort((short) BUS_USB);
+        b.putInt(0x1209).putInt(product).putInt(1).putInt(0); // pid.codes, their numbers for testing
+        b.put(description);
         return b.array();
     }
 
@@ -196,73 +289,78 @@ public final class KeyService extends Binder {
         return b.array();
     }
 
-    private void writeReport() throws ErrnoException, InterruptedIOException {
-        byte[] m = inputMessage(report);
-        Os.write(fd, m, 0, m.length);
-    }
+    /** Used with the KeyService locked, except listen(). */
+    private final class Device {
+        private volatile FileDescriptor fd;
 
-    /** Plug the keyboard in. Android needs a moment to find it: see Helper.plug(). Returns "" or why it isn't possible. */
-    private synchronized String plug() {
-        unplug();
-        FileDescriptor f = null;
-        try {
-            f = Os.open("/dev/uhid", OsConstants.O_RDWR, 0);
-            byte[] m = createMessage(NAME);
-            Os.write(f, m, 0, m.length);
-        } catch (Exception e) {
-            if (f != null) close(f);
-            return String.valueOf(e.getMessage());
+        /** "" or why it isn't possible. */
+        String plug(String name, int product, byte[] description) {
+            FileDescriptor f = null;
+            try {
+                f = Os.open("/dev/uhid", OsConstants.O_RDWR, 0);
+                byte[] m = createMessage(name, product, description);
+                Os.write(f, m, 0, m.length);
+            } catch (Exception e) {
+                if (f != null) close(f);
+                return String.valueOf(e.getMessage());
+            }
+            fd = f;
+            final FileDescriptor mine = f;
+            Thread t = new Thread(() -> listen(mine), product == 1 ? "keyboard" : "mouse");
+            t.setDaemon(true);
+            t.start();
+            return "";
         }
-        Arrays.fill(report, (byte) 0);
-        fd = f;
-        final FileDescriptor mine = f;
-        Thread t = new Thread(() -> listen(mine), "keyboard");
-        t.setDaemon(true);
-        t.start();
-        return "";
-    }
 
-    private synchronized void unplug() {
-        releaseAll();
-        held.clear();
-        if (fd == null) return;
-        // the reader still uses the file, so closing it isn't enough: say that the keyboard is gone. The reader closes it.
-        byte[] m = ByteBuffer.allocate(4).order(ByteOrder.nativeOrder()).putInt(UHID_DESTROY).array();
-        try { Os.write(fd, m, 0, m.length); } catch (Exception ignored) { }
-        fd = null;
+        boolean send(byte[] report) {
+            FileDescriptor f = fd;
+            if (f == null) return false;
+            try {
+                byte[] m = inputMessage(report);
+                Os.write(f, m, 0, m.length);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        void unplug() {
+            FileDescriptor f = fd;
+            if (f == null) return;
+            // the reader still uses the file, so closing it isn't enough: say that the device is gone. The reader closes it.
+            byte[] m = ByteBuffer.allocate(4).order(ByteOrder.nativeOrder()).putInt(UHID_DESTROY).array();
+            try { Os.write(f, m, 0, m.length); } catch (Exception ignored) { }
+            fd = null;
+        }
+
+        /** Reads what Linux says about the device, until it is gone. */
+        private void listen(FileDescriptor f) {
+            byte[] buf = new byte[UHID_EVENT_SIZE];
+            try {
+                StructPollfd p = new StructPollfd();
+                p.fd = f;
+                p.events = (short) OsConstants.POLLIN;
+                while (fd == f) {
+                    if (Os.poll(new StructPollfd[] { p }, 1000) == 0) continue;
+                    if (Os.read(f, buf, 0, buf.length) < 4) break;
+                    int type = ByteBuffer.wrap(buf).order(ByteOrder.nativeOrder()).getInt();
+                    // (UHID_OPEN is no sign that Android uses the device: parts of Linux open it within a few ms)
+                    if (type == UHID_STOP) break;
+                }
+            } catch (Exception ignored) {
+            } finally {
+                synchronized (KeyService.this) { // (nobody may write into it anymore when it is closed)
+                    boolean ours = fd == null;
+                    fd = null;
+                    close(f);
+                    if (!ours) gone(this);
+                }
+            }
+        }
     }
 
     private static void close(FileDescriptor f) {
         try { Os.close(f); } catch (ErrnoException ignored) { }
-    }
-
-    /** Reads what Linux says about the keyboard, until it is gone. */
-    private void listen(FileDescriptor f) {
-        byte[] buf = new byte[UHID_EVENT_SIZE];
-        try {
-            StructPollfd p = new StructPollfd();
-            p.fd = f;
-            p.events = (short) OsConstants.POLLIN;
-            while (true) {
-                synchronized (this) {
-                    if (fd != f) break;
-                }
-                if (Os.poll(new StructPollfd[] { p }, 1000) == 0) continue;
-                if (Os.read(f, buf, 0, buf.length) < 4) break;
-                int type = ByteBuffer.wrap(buf).order(ByteOrder.nativeOrder()).getInt();
-                // (UHID_OPEN is no sign that Android uses the keyboard: parts of Linux open it within a few ms)
-                if (type == UHID_STOP) break;
-            }
-        } catch (Exception ignored) {
-        } finally {
-            close(f);
-            synchronized (this) {
-                if (fd == f) { // not our doing
-                    fd = null;
-                    held.clear();
-                }
-            }
-        }
     }
 
     // ================================================================== a tap

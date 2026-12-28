@@ -11,7 +11,7 @@ import android.view.View;
 public class GlyphView extends View {
 
     /** OPEN = arrow down: opens the panel. */
-    public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3, SWITCH = 4;
+    public static final int MIN = 0, CLOSE = 1, OPEN = 2, GRIP = 3, SWITCH = 4, CURSOR = 5, TUNE = 6;
 
     private final int kind, sizePx;
     private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -50,6 +50,7 @@ public class GlyphView extends View {
 
     /** Change the background (the ✕ turns bright red while it waits for the second tap). */
     public void setBgColor(int color) {
+        if (bg.getColor() == color) return;
         bg.setColor(color);
         invalidate();
     }
@@ -105,6 +106,31 @@ public class GlyphView extends View {
                 c.drawRoundRect(rect, th, th, track);
                 track.setColor(fg.getColor());
                 c.drawCircle(w / 2f + (ticked ? tw - th : th - tw), h / 2f, th - 2 * density, track);
+                break;
+            case CURSOR: // a mouse arrow
+                float u = w / 24f;
+                path.reset();
+                path.moveTo(8 * u, 4.5f * u);
+                path.lineTo(8 * u, 17.5f * u);
+                path.lineTo(11.2f * u, 14.6f * u);
+                path.lineTo(13.4f * u, 19.4f * u);
+                path.lineTo(15.7f * u, 18.4f * u);
+                path.lineTo(13.5f * u, 13.7f * u);
+                path.lineTo(17.6f * u, 13.4f * u);
+                path.close();
+                Paint arrow = new Paint(Paint.ANTI_ALIAS_FLAG);
+                arrow.setColor(fg.getColor());
+                arrow.setStyle(Paint.Style.FILL);
+                c.drawPath(path, arrow);
+                break;
+            case TUNE: // two sliders
+                for (int i = 0; i < 2; i++) {
+                    float y = h * (0.4f + i * 0.22f), k = w * (i == 0 ? 0.6f : 0.4f);
+                    c.drawLine(w * 0.3f, y, w * 0.7f, y, fg);
+                    Paint knob = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    knob.setColor(fg.getColor());
+                    c.drawCircle(k, y, 3 * density, knob);
+                }
                 break;
             default:
                 break;

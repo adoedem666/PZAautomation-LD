@@ -59,6 +59,9 @@ public final class State {
     /** Goes up every time you leave the game while something is on. */
     public static volatile int leftGame = 0;
 
+    /** The cursor and its touchpad are on. It has nothing to do with the keys: nothing else turns it off, only you and ✕. */
+    public static volatile boolean cursorOn = false;
+
     /** The helper runs (see Helper). */
     public static volatile boolean helperOk = false;
     /** The screen is being copied. */
@@ -71,6 +74,9 @@ public final class State {
 
     /** Roblox gets the keys right now. false = another app or window is in front, so nothing is pressed. */
     public static volatile boolean inGame = false;
+
+    /** The cursor's touchpad is only shown over Roblox, so for the cursor too someone has to look what is in front. */
+    public static boolean needsGame() { return anyOn() || cursorOn; }
 
     /** Something is on. */
     public static boolean anyOn() { return enterOn || walkOn || holdOn || tapOn || raidOn || raidTest; }
@@ -165,6 +171,14 @@ public final class State {
         wake();
     }
 
+    public static void setCursor(boolean on) {
+        if (cursorOn == on) return;
+        cursorOn = on;
+        log("Cursor " + (on ? "on" : "off"));
+        wake();
+    }
+
+    /** Everything but the cursor. */
     public static void stopAll() {
         setRaid(false);
         setEnter(false);

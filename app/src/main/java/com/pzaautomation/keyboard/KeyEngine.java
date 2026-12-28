@@ -94,7 +94,7 @@ public final class KeyEngine {
         while (running) {
             try {
                 int gen = State.wakeGen();
-                if (!State.anyOn() || !Helper.ok()) {
+                if (!State.needsGame() || !Helper.ok()) {
                     State.inGame = false; // look first when something is turned on again
                     State.idle(gen, 60_000);
                     continue;
@@ -111,7 +111,7 @@ public final class KeyEngine {
                     now = isGame(w);
                     unreadable = false;
                 }
-                if (now != was && State.anyOn()) {
+                if (now != was && State.needsGame()) {
                     State.inGame = now;
                     if (!now) State.leftGame++;
                     if (!w.isEmpty() && !unreadable) {

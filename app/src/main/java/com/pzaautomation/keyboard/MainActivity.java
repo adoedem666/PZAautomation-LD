@@ -214,6 +214,14 @@ public class MainActivity extends Activity {
         stepper(kc, "Tap: press length", "How long each tap presses.", Prefs.AT_PRESS, Prefs.D_AT_PRESS, Prefs.AT_PRESS_STEPS, " ms");
         toggle(kc, "Tap: all keys together", "Off = one after another. Raid has its own.", Prefs.AT_ALL, false);
 
+        // ---------------------------------------------------------- cursor
+        LinearLayout cur = foldCard(root, "Cursor", null);
+        text(cur, "A mouse cursor for aiming. Turn it on with the arrow on the panel or on the small bar. A touchpad comes up over the "
+                + "game: slide = move the cursor, tap = click. Hold the round Click button to keep the mouse button down.\n"
+                + "Drag both by their dots. The sliders on the touchpad change its speed and size."
+                + (Build.VERSION.SDK_INT < CursorPad.MIN_SDK ? "\nIt needs Android 14 or newer. This phone has Android " + Build.VERSION.RELEASE + "." : ""),
+                12, MUTED, false).setPadding(0, dp(4), 0, 0);
+
         // ---------------------------------------------------------- advanced
         LinearLayout adv = foldCard(root, "Advanced", null);
         toggle(adv, "Only press keys in Roblox", "Leave this on. Otherwise the keys also go to other apps, and type letters there.",
