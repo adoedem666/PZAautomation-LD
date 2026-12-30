@@ -149,6 +149,20 @@ public final class Prefs {
     /** The same button after you pressed it with friends: "Ready 1/3". */
     public static final int READY_COLOR = 0xF8CA00;
 
+    /** C: on the green Revive button, that is where it clicks. G: on the grey Give up button, which only shows together with it. */
+    public static final Spot C = new Spot("C", "Revive", "revive", 0x20C638, 0.385f, 0.77f);
+    public static final Spot G = new Spot("G", "Give up", "giveup", 0x485369, 0.565f, 0.875f);
+
+    // ------------------------------------------------------------------ Revive (Normal)
+    /** From LAST STAND showing up to the click (ms), so a friend can be faster. */
+    public static final String REVIVE_WAIT = "revive_wait";
+    public static final int D_REVIVE_WAIT = 1000;
+    public static final int[] REVIVE_WAIT_STEPS = { 0, 500, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000 };
+    /** It clicks at most this many times until it is turned on again. */
+    public static final String REVIVE_MAX = "revive_max";
+    public static final int D_REVIVE_MAX = 3;
+    public static final int[] REVIVE_MAX_STEPS = steps(1, 30, 1);
+
     // ------------------------------------------------------------------ Raid
     /** The panel shows Raid instead of Enter, Walk, Hold and Tap. */
     public static final String RAID_MODE = "raid_mode";

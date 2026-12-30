@@ -204,6 +204,13 @@ public class MainActivity extends Activity {
         spotInfo.setPadding(0, dp(6), 0, 0);
         toggle(chk, "Picture is upside down", "Turn on only if the picture above is upside down.", Prefs.FLIP, false);
 
+        // ---------------------------------------------------------- Revive
+        LinearLayout rev = foldCard(root, "Revive", null);
+        text(rev, "Clicks Revive once when LAST STAND shows. Every click costs tickets, and the app can't read how many, so it stops after "
+                + "the number you choose. Turn it off and on again to start counting from 0.\n"
+                + "It only clicks when it sees the green Revive button (C) and the grey Give up button (G) at the same time. Set both on the "
+                + "panel: the arrow on the Revive card, then Set.", 12, MUTED, false).setPadding(0, dp(4), 0, 0);
+
         // ---------------------------------------------------------- Walk / Hold / Tap
         LinearLayout kc = foldCard(root, "Walk, Hold, Tap", null);
         text(kc, "Walk and Hold keep their keys down, also when you press and release one of them or Alt yourself. Tap presses its keys "
@@ -393,6 +400,13 @@ public class MainActivity extends Activity {
             if (raidMode && !on[i]) continue; // Raid turns them on when it needs them
             sb.append("\n\u25CF ").append(names[i]).append(": ").append(on[i] ? "on" : "off");
             if (on[i] && !st[i].isEmpty()) sb.append(" \u00B7 ").append(st[i]);
+        }
+        if (!raidMode) {
+            sb.append("\n\u25CF Revive: ").append(State.reviveOn ? "on" : "off");
+            if (State.reviveOn) {
+                sb.append(" \u00B7 ").append(State.reviveStatus).append(" \u00B7 ").append(State.reviveUsed).append(" of ")
+                        .append(sp.getInt(Prefs.REVIVE_MAX, Prefs.D_REVIVE_MAX)).append(" used");
+            }
         }
         statusText.setText(sb.toString());
         String plan = RaidEngine.plan(sp);

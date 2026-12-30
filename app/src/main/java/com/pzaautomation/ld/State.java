@@ -52,6 +52,16 @@ public final class State {
     /** Why R can't be looked at, or "". */
     public static volatile String againProblem = "";
 
+    // Revive (MainService looks for it)
+    public static volatile boolean reviveOn = false;
+    public static volatile String reviveStatus = "";
+    /** Revive is on, but the click doesn't work. */
+    public static volatile boolean reviveTrouble = false;
+    /** Clicks on Revive since it was turned on. Every one costs tickets. */
+    public static volatile int reviveUsed = 0;
+    /** Goes up every time Revive is turned on. */
+    public static volatile int reviveRun = 0;
+
     /** The key you pressed after Root.learn(true), 0 = none yet. */
     public static volatile int learnedKey = 0;
 
@@ -119,6 +129,19 @@ public final class State {
         wake();
     }
 
+    public static void setRevive(boolean on) {
+        if (reviveOn == on) return;
+        reviveStatus = "";
+        reviveTrouble = false;
+        if (on) {
+            reviveUsed = 0;
+            reviveRun++;
+        }
+        reviveOn = on;
+        log("Revive " + (on ? "on" : "off"));
+        wake();
+    }
+
     public static void setRaid(boolean on) {
         if (raidOn == on) return;
         raidStatus = "";
@@ -144,6 +167,7 @@ public final class State {
 
     public static void stopAll() {
         setRaid(false);
+        setRevive(false);
         setEnter(false);
         setWalk(false);
         setHold(false);

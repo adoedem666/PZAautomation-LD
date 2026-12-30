@@ -10,6 +10,7 @@ The touch version for normal phones is the separate PZAautomation app.
 | **Walk** | Holds 1-4 keys non-stop (W + D = diagonal). | **W** |
 | **Hold** | Holds 1-5 keys non-stop. | pick keys |
 | **Tap** | Taps 1-5 keys again and again, one by one or all together. Keys that Walk or Hold keep down are skipped. | every 200 ms, press 80 ms |
+| **Revive** | Clicks Revive once when LAST STAND shows, a few times at most. See [Revive](#revive). | off, wait 1 s, 3 revives |
 | **Raid** | Plays raids by itself: clicks Raid Again, waits for your friends, walks to the middle and fights there. It has its own keys. See [Raid mode](#raid-mode). | |
 
 If you press and release a key yourself that Walk or Hold keeps down, it is pressed again at once. The same happens after you press Alt, because the game forgets the held keys then.
@@ -29,9 +30,21 @@ Keep the panel off E while playing, or it covers the button.
 - **Normal | Raid** at the top chooses the mode. Switching turns everything off first.
 - **Preset 1 / 2 / 3**: Normal and Raid each have their own three. A preset of Normal has its own Walk, Hold and Tap keys, and which cards the hotkey uses. The Enter key and its spot (E), the hotkey and **Times** are the same for all. Switching turns everything off first.
 - The **blue key** at the end of a card is your hotkey: blue = it turns this card on and off, only an outline = it doesn't. Tap it to change that.
-- Tap the left side of a card to turn it on or off. Tap a **key** to change or remove it, **[+]** to add one.
+- Tap the left side of a card to turn it on or off. The arrow on **Revive** opens its settings. Tap a **key** to change or remove it, **[+]** to add one.
 - **Times**: all times, and how Tap works. Hold **−** or **+** down to go on quickly.
 - **—** shrinks the panel to a small bar, the round **⌄** button opens it again. **✕** stops everything (tap it twice within 3 seconds).
+
+## Revive
+
+When the whole squad is down, the game shows LAST STAND with a countdown, a green **Revive** button and a grey **Give up** button. With Revive on, the app clicks Revive once and then waits until that screen is gone.
+
+- **Every click costs tickets.** The app can't read the price, so it counts its clicks: **Revives at most** (3 at first). Then it stops clicking and its button turns orange, until you turn Revive off and on again. ✕ and changing the preset or mode turn it off too.
+- **Wait before the click** (1 s at first): with friends you can set it longer, so that someone else can revive first.
+- It only clicks when the green of Revive is under **C** and the grey of Give up is under **G** at the same time, twice in a row. Enter Bunker has no Give up button, so it is never mixed up. **Set** on the card places both: while LAST STAND is showing, drag C onto plain green (it clicks there) and G onto plain grey, not on a letter. Until you do that, it uses the places where the buttons usually are.
+- If Revive is still there 4 seconds after the click, it isn't clicked again. The card turns orange and says so.
+- It never clicks? The log says `Revive: green under C, but G is on ...` or the other way around when only one of the two is right.
+
+Revive belongs to Normal. The hotkey doesn't turn it on or off, and its settings are the same for all presets.
 
 ## Hotkey
 
@@ -71,7 +84,7 @@ The small bar only has one button then: green = on and working, orange = it need
 
 ## How Enter works
 
-It looks at a spot of about 10 dp under E in a small copy of the screen (480 px), at every new picture. At least 60 % of the spot must be close to the picked color (red, green and blue each at most 40 away). After the key it waits until the color is gone: two pictures in a row and at least 0.1 s, not counting the first 0.2 s after the press. The log line `Color gone +380 ms after it showed` is the real moment the color disappeared. The screen is only copied while Enter or Raid is on, and no picture is saved or sent anywhere.
+It looks at a spot of about 10 dp under E in a small copy of the screen (480 px), at every new picture. At least 60 % of the spot must be close to the picked color (red, green and blue each at most 40 away). After the key it waits until the color is gone: two pictures in a row and at least 0.1 s, not counting the first 0.2 s after the press. The log line `Color gone +380 ms after it showed` is the real moment the color disappeared. The screen is only copied while Enter, Revive or Raid is on, and no picture is saved or sent anywhere.
 
 Up to 1.3.7 Enter counted bright green in a yellow box, or compared it with saved samples. After the update E starts on the left part of that box.
 

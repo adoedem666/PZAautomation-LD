@@ -58,7 +58,7 @@ import java.util.Locale;
 public class MainService extends Service {
 
     public static final String EXTRA_CODE = "code", EXTRA_DATA = "data", EXTRA_START_ENTER = "start_enter",
-            EXTRA_START_RAID = "start_raid";
+            EXTRA_START_RAID = "start_raid", EXTRA_START_REVIVE = "start_revive";
     public static final String ACTION_STOP = "com.pzaautomation.ld.STOP";
     public static final String ACTION_SHOW = "com.pzaautomation.ld.SHOW";
     private static final String CHANNEL = "main";
@@ -84,6 +84,14 @@ public class MainService extends Service {
     private static final String SET_E = "Enter Bunker spot";
     /** Time between two looks at Raid Again (ms). Its screen stays for half a minute, so there is no hurry. */
     private static final int AGAIN_EVERY = 400;
+    /** Time between two looks for Revive (ms). */
+    private static final int REVIVE_EVERY = 200;
+    /** Revive is showing after this many looks in a row that show it, and gone after this many that don't. */
+    private static final int REVIVE_SURE = 2, REVIVE_GONE = 3;
+    /** The same as NEAR and NEED_PCT for G. Much stricter: the grey of Give up is always the same, and the floor is nearly as grey. */
+    private static final int NEAR_G = 8, NEED_G = 80;
+    /** Revive still shows this long after the click: it didn't work, or there are too few tickets. */
+    private static final int REVIVE_STUCK_MS = 4000;
 
     public static volatile MainService instance;
 
@@ -137,6 +145,10 @@ public class MainService extends Service {
         if (intent != null && intent.getBooleanExtra(EXTRA_START_RAID, false) && State.capturing
                 && Prefs.get(this).getBoolean(Prefs.RAID_MODE, false)) {
             State.setRaid(true);
+        }
+        if (intent != null && intent.getBooleanExtra(EXTRA_START_REVIVE, false) && State.capturing
+                && !Prefs.get(this).getBoolean(Prefs.RAID_MODE, false)) {
+            State.setRevive(true);
         }
         showPanel();
         return START_NOT_STICKY;
@@ -228,9 +240,11 @@ public class MainService extends Service {
                         if (State.raidOn) {
                             State.setRaid(false);
                             toast("Screen capture stopped, so Raid is off now.");
-                        } else if (State.enterOn) {
+                        } else if (State.enterOn || State.reviveOn) {
+                            toast("Screen capture stopped, so " + (!State.reviveOn ? "Enter is" : !State.enterOn ? "Revive is"
+                                    : "Enter and Revive are") + " off now.");
                             State.setEnter(false);
-                            toast("Screen capture stopped, so Enter is off now.");
+                            State.setRevive(false);
                         }
                     });
                 }
@@ -372,10 +386,11 @@ public class MainService extends Service {
         int version;
         int checkMs, waitMs, pressMs, retryMs, key;
         boolean flip;
-        Watched enter, again;
+        Watched enter, again, revive, giveUp;
+        int reviveWait, reviveMax;
     }
 
-    /** A spot (E or R) with its settings. */
+    /** A spot (E, R, C or G) with its settings. */
     private static final class Watched {
         final int[] at; // {x, y} on the screen, null = not placed
         final int sw, sh, color;
@@ -408,18 +423,25 @@ public class MainService extends Service {
         c.flip = sp.getBoolean(Prefs.FLIP, false);
         c.enter = new Watched(sp, Prefs.E);
         c.again = new Watched(sp, Prefs.R);
+        c.revive = new Watched(sp, Prefs.C);
+        c.giveUp = new Watched(sp, Prefs.G);
+        c.reviveWait = Math.max(0, sp.getInt(Prefs.REVIVE_WAIT, Prefs.D_REVIVE_WAIT));
+        c.reviveMax = Math.max(1, sp.getInt(Prefs.REVIVE_MAX, Prefs.D_REVIVE_MAX));
         cfg = c;
         return c;
     }
 
-    // ================================================================== the spot under E or R
+    // ================================================================== the spot under a marker
 
-    private final Rect spotRect = new Rect(), againRect = new Rect(); // reused (engine thread only)
+    private final Rect spotRect = new Rect(), againRect = new Rect(), reviveRect = new Rect(); // reused (engine thread only)
 
     /** The spot in the capture (written into r), or null when its marker isn't placed for this screen size. */
     private Rect spotInCapture(Watched w, Rect r) {
-        if (w.at == null || w.sw != realW || w.sh != realH) return null;
-        int x = Math.round((w.at[0] + 0.5f) * capW / realW - 0.5f), y = Math.round((w.at[1] + 0.5f) * capH / realH - 0.5f);
+        return w.at == null || w.sw != realW || w.sh != realH ? null : inCapture(w.at, r);
+    }
+
+    private Rect inCapture(int[] at, Rect r) {
+        int x = Math.round((at[0] + 0.5f) * capW / realW - 0.5f), y = Math.round((at[1] + 0.5f) * capH / realH - 0.5f);
         r.set(x - spotHalf, y - spotHalf, x + spotHalf + 1, y + spotHalf + 1);
         return r.intersect(0, 0, capW, capH) ? r : null;
     }
@@ -443,15 +465,17 @@ public class MainService extends Service {
         return px;
     }
 
-    private static boolean near(int a, int b) {
-        return Math.abs((a >> 16) - (b >> 16)) <= NEAR && Math.abs((a >> 8 & 0xFF) - (b >> 8 & 0xFF)) <= NEAR
-                && Math.abs((a & 0xFF) - (b & 0xFF)) <= NEAR;
+    private static boolean near(int a, int b, int most) {
+        return Math.abs((a >> 16) - (b >> 16)) <= most && Math.abs((a >> 8 & 0xFF) - (b >> 8 & 0xFF)) <= most
+                && Math.abs((a & 0xFF) - (b & 0xFF)) <= most;
     }
 
     /** How much of p[0..n) has this colour (percent). */
-    private static int share(int[] p, int n, int color) {
+    private static int share(int[] p, int n, int color) { return share(p, n, color, NEAR); }
+
+    private static int share(int[] p, int n, int color, int most) {
         int hit = 0;
-        for (int i = 0; i < n; i++) if (near(p[i], color)) hit++;
+        for (int i = 0; i < n; i++) if (near(p[i], color, most)) hit++;
         return n == 0 ? 0 : hit * 100 / n;
     }
 
@@ -489,22 +513,58 @@ public class MainService extends Service {
 
     // ================================================================== picking the colour
 
-    /** Whose colour is picked: E or R. */
-    private volatile Prefs.Spot pickFor = Prefs.E;
-    /** The colour under E or R is wanted (done by the engine thread, as soon as the screen is being copied). */
+    /** Whose colour is picked: E, R, or C and G together. */
+    private volatile Prefs.Spot[] pickFor = { Prefs.E };
+    /** The colour under the markers is wanted (done by the engine thread, as soon as the screen is being copied). */
     public static volatile boolean pickReq = false;
     /** The colour is being picked right now. */
     public static volatile boolean pickBusy = false;
 
     private void pickColor() throws InterruptedException {
         Cfg c = cfg();
-        Prefs.Spot who = pickFor;
+        Prefs.Spot[] all = pickFor;
         setPaused(false);
         checkSize();
-        Rect spot = spotInCapture(who == Prefs.R ? c.again : c.enter, spotRect);
+        int[] color = new int[all.length];
+        for (int i = 0; i < all.length; i++) {
+            color[i] = pickOne(all[i], c);
+            if (color[i] < 0) return; // it has said why
+        }
+        if (all.length > 1 && (!isGreen(color[0]) || isGreen(color[1]))) {
+            // anything else would be saved as the grey of Give up, and then it clicks at the wrong time
+            toast("Not saved: C has to be on the green Revive button and G on the grey Give up button. Pick while you see both.");
+            return;
+        }
+        SharedPreferences.Editor e = Prefs.get(this).edit();
+        for (int i = 0; i < all.length; i++) {
+            e.putInt(all[i].color, color[i]);
+            State.log("Color picked for " + all[i].letter + ": " + hex(color[i]));
+        }
+        e.apply();
+        Prefs.Spot who = all[0];
+        toast(all.length > 1 ? "Colors saved. Revive clicks when it sees both."
+                : isGreen(color[0])
+                ? "Color saved. " + (who == Prefs.R ? "Raid clicks there" : "Enter presses the key") + " when it sees this color under "
+                        + who.letter + "."
+                : "Color saved, but it isn't bright green. If " + who.button + " wasn't showing under " + who.letter
+                        + ", pick again.");
+    }
+
+    private static boolean isGreen(int color) {
+        int red = color >> 16, green = color >> 8 & 0xFF, blue = color & 0xFF;
+        return green >= 140 && green - red >= 60 && green - blue >= 60;
+    }
+
+    private static Watched watched(Cfg c, Prefs.Spot who) {
+        return who == Prefs.R ? c.again : who == Prefs.C ? c.revive : who == Prefs.G ? c.giveUp : c.enter;
+    }
+
+    /** The colour under this marker, or -1 (after a message that says why). */
+    private int pickOne(Prefs.Spot who, Cfg c) throws InterruptedException {
+        Rect spot = spotInCapture(watched(c, who), spotRect);
         if (spot == null) {
             toast(who.letter + " isn't placed for this screen size. Drag it onto the " + who.button + " button, then pick again.");
-            return;
+            return -1;
         }
         Image old = acquire();
         if (old != null) old.close();
@@ -533,7 +593,7 @@ public class MainService extends Service {
             mixed = same < NEED_PCT;
             if (mixed) {
                 color = -1;
-            } else if (color >= 0 && near(mid, color)) {
+            } else if (color >= 0 && near(mid, color, NEAR)) {
                 steady = now - since >= 200;
             } else {
                 color = mid;
@@ -541,19 +601,13 @@ public class MainService extends Service {
             }
         }
         if (!steady) {
-            toast(mixed ? "More than one color under " + who.letter + ". Move it to plain green, not on a letter, and pick again."
+            toast(mixed ? "More than one color under " + who.letter + ". Move it to plain "
+                    + (who == Prefs.G ? "grey" : "green") + ", not on a letter, and pick again."
                     : color < 0 ? "No new picture from the screen yet. Try again."
                     : "The color under " + who.letter + " kept changing. Pick again while " + who.button + " is showing.");
-            return;
+            return -1;
         }
-        Prefs.get(this).edit().putInt(who.color, color).apply();
-        State.log("Color picked for " + who.letter + ": " + hex(color));
-        int red = color >> 16, green = color >> 8 & 0xFF, blue = color & 0xFF;
-        toast(green >= 140 && green - red >= 60 && green - blue >= 60
-                ? "Color saved. " + (who == Prefs.R ? "Raid clicks there" : "Enter presses the key") + " when it sees this color under "
-                        + who.letter + "."
-                : "Color saved, but it isn't bright green. If " + who.button + " wasn't showing under " + who.letter
-                        + ", pick again.");
+        return color;
     }
 
     // ================================================================== Raid Again (R)
@@ -595,6 +649,129 @@ public class MainService extends Service {
         State.againGone = againNow || readyNow ? 0 : State.againGone + 1;
     }
 
+    // ================================================================== Revive (C and G)
+
+    private long nextReviveAt = 0, revivePictureAt = 0, reviveSince = 0, reviveClickedAt = 0, reviveHintAt = 0;
+    private int reviveLooks = 0, reviveMissing = 0, reviveHalf = 0, reviveRun = -1;
+    /** What the last picture showed, and whether there was one since Revive was turned on. */
+    private boolean reviveNow, reviveKnown;
+    /** It has clicked on this LAST STAND screen already. */
+    private boolean reviveClicked;
+    /** C and G are being placed: their markers are in the picture, and nothing may be clicked. */
+    private volatile boolean placingRevive = false;
+
+    /** Where this marker is. As long as it isn't placed for this screen size: where the button usually is. */
+    private int[] placeOf(Watched w, Prefs.Spot s) {
+        return w.at != null && w.sw == realW && w.sh == realH ? w.at
+                : new int[] { Math.round(realW * s.startX), Math.round(realH * s.startY) };
+    }
+
+    /**
+     * Revive is on: LAST STAND shows when C is on green and G is on the grey of Give up. (Enter Bunker and other green buttons
+     * have no Give up.) Then click ONCE, because a click costs tickets, and wait until the screen is gone.
+     * im = the newest picture, null = nothing new. (Engine thread.)
+     */
+    private void lookForRevive(Image im, Cfg c, long now) {
+        if (reviveRun != State.reviveRun || placingRevive) {
+            reviveRun = State.reviveRun;
+            reviveKnown = reviveClicked = false;
+            reviveLooks = reviveMissing = reviveHalf = 0;
+            nextReviveAt = reviveHintAt = 0;
+            State.reviveTrouble = false;
+            State.reviveStatus = placingRevive ? "Placing C and G" : "Waiting for LAST STAND";
+            if (placingRevive) {
+                nextReviveAt = now + REVIVE_EVERY;
+                return;
+            }
+        }
+        if (im != null) revivePictureAt = now;
+        if (now < nextReviveAt) return;
+        int[] at = placeOf(c.revive, Prefs.C);
+        if (im != null) {
+            boolean green = false, grey = false;
+            int underC = 0, underG = 0;
+            Rect r = inCapture(at, reviveRect);
+            if (r != null) {
+                int n = r.width() * r.height();
+                int[] p = read(im, r, c.flip);
+                green = share(p, n, c.revive.color) >= NEED_PCT;
+                underC = middle(p, n);
+            }
+            r = inCapture(placeOf(c.giveUp, Prefs.G), reviveRect);
+            if (r != null) {
+                int n = r.width() * r.height();
+                int[] p = read(im, r, c.flip);
+                grey = share(p, n, c.giveUp.color, NEAR_G) >= NEED_G;
+                underG = middle(p, n);
+            }
+            reviveNow = green && grey;
+            reviveKnown = true;
+            reviveHalf = grey != green ? reviveHalf + 1 : 0;
+            if (reviveHalf == 4 && (reviveHintAt == 0 || now - reviveHintAt >= 60_000)) {
+                // helps to find out why it doesn't click. Not while the screen is only fading in. (Enter Bunker can be green
+                // under C too.)
+                reviveHintAt = now;
+                State.log(green ? "Revive: green under C, but G is on " + hex(underG) + ", not on the grey of Give up"
+                        : "Revive: the grey of Give up is under G, but C is on " + hex(underC) + ", not on green");
+            }
+        } else if (!reviveKnown || now - revivePictureAt < 300) {
+            return; // the next picture comes soon. Only when nothing moves on the screen, the last one still counts
+        }
+        nextReviveAt = now + REVIVE_EVERY;
+
+        if (!reviveNow) {
+            if (reviveLooks > 0 && ++reviveMissing < REVIVE_GONE) return; // only a flicker
+            if (reviveClicked) State.log("LAST STAND gone +" + (now - reviveClickedAt) + " ms after the click");
+            else if (reviveLooks >= REVIVE_SURE) State.log("LAST STAND gone without a click");
+            reviveLooks = reviveMissing = 0;
+            reviveClicked = false;
+            State.reviveTrouble = false;
+            State.reviveStatus = State.reviveUsed >= c.reviveMax ? "Limit reached" : "Waiting for LAST STAND";
+            return;
+        }
+        reviveMissing = 0;
+        if (++reviveLooks == 1) reviveSince = now;
+        if (reviveLooks < REVIVE_SURE) return;
+        if (reviveClicked) {
+            if (!State.reviveTrouble && now - reviveClickedAt >= REVIVE_STUCK_MS) {
+                State.reviveTrouble = true;
+                State.reviveStatus = "Clicked, but it is still there";
+                State.log("Revive is still showing " + (now - reviveClickedAt) / 1000 + " s after the click. It isn't clicked again");
+            }
+            return;
+        }
+        boolean allowed = State.reviveUsed < c.reviveMax;
+        if (reviveLooks == REVIVE_SURE) State.log("LAST STAND, Revive is showing" + (allowed ? "" : ". Limit reached, not clicked"));
+        if (!allowed) {
+            State.reviveStatus = "Limit reached";
+            return;
+        }
+        long left = reviveSince + c.reviveWait - now;
+        if (left > 0) {
+            State.reviveStatus = "LAST STAND! Clicks in " + (left + 999) / 1000 + " s";
+            nextReviveAt = now + Math.min(REVIVE_EVERY, left);
+            return;
+        }
+        if (!State.reviveOn || placingRevive) return; // turned off just now
+        if (!Root.click(at[0], at[1])) {
+            State.reviveTrouble = true;
+            State.reviveStatus = "Root isn't ready";
+            return;
+        }
+        reviveClicked = true;
+        reviveClickedAt = now;
+        State.reviveTrouble = false;
+        State.reviveUsed++;
+        State.reviveStatus = "Clicked Revive";
+        State.log("Revive clicked +" + (now - reviveSince) + " ms \u00B7 " + State.reviveUsed + " of " + c.reviveMax);
+    }
+
+    /** What else has to be looked at in this picture (null = nothing new) besides E. */
+    private void lookAround(Image im, Cfg c, long now) {
+        if (State.raidOn) lookForAgain(im, c, now);
+        if (State.reviveOn) lookForRevive(im, c, now);
+    }
+
     // ================================================================== Enter
 
     /**
@@ -629,28 +806,29 @@ public class MainService extends Service {
                     }
                     continue;
                 }
-                boolean raidOn = State.raidOn;
+                boolean others = State.raidOn || State.reviveOn;
                 if (!State.capturing || !State.enterOn) {
                     color = false;
                     armed = true;
                     gone = presses = 0;
                     seenAt = lostAt = 0;
                     State.spotPct = 0;
-                    if (!State.capturing || !raidOn) {
-                        setPaused(true); // the screen is only copied while Enter or Raid is on
+                    if (!State.capturing || !others) {
+                        setPaused(true); // the screen is only copied while Enter, Revive or Raid is on
                         State.pause(500); // turning Enter on, picking a colour and the start of the capture wake this at once
                         continue;
                     }
-                    // Raid is on without Enter: a picture now and then is enough
+                    // Raid or Revive is on without Enter: a picture now and then is enough
                     setPaused(false);
                     checkSize();
                     Image im = acquire();
                     try {
-                        lookForAgain(im, c, start);
+                        lookAround(im, c, start);
                     } finally {
                         if (im != null) im.close();
                     }
-                    State.pause(Math.max(30, nextAgainAt - State.now()));
+                    long next = Math.min(State.raidOn ? nextAgainAt : Long.MAX_VALUE, State.reviveOn ? nextReviveAt : Long.MAX_VALUE);
+                    State.pause(Math.max(30, Math.min(AGAIN_EVERY, next - State.now())));
                     continue;
                 }
                 setPaused(false);
@@ -659,15 +837,15 @@ public class MainService extends Service {
                 if (spot == null) {
                     State.enterTrouble = true;
                     State.enterStatus = c.enter.at == null ? "E isn't placed yet" : "Place E again (new screen size)";
-                    if (raidOn) {
+                    if (others) {
                         Image im = acquire();
                         try {
-                            lookForAgain(im, c, start);
+                            lookAround(im, c, start);
                         } finally {
                             if (im != null) im.close();
                         }
                     }
-                    State.pause(300);
+                    State.pause(others ? REVIVE_EVERY : 300);
                     continue;
                 }
 
@@ -712,12 +890,12 @@ public class MainService extends Service {
                             lastPreview = now;
                             State.spotPreview = preview(im, spot, c.flip);
                         }
-                        if (raidOn) lookForAgain(im, c, now);
+                        lookAround(im, c, now);
                     } finally {
                         im.close();
                     }
-                } else if (raidOn) {
-                    lookForAgain(null, c, now);
+                } else {
+                    lookAround(null, c, now);
                 }
 
                 if (!color) {
@@ -817,6 +995,17 @@ public class MainService extends Service {
         updatePanel();
     }
 
+    private void toggleRevive() {
+        if (!State.reviveOn && !State.capturing) {
+            startActivity(new Intent(this, LaunchActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(LaunchActivity.EXTRA_START_REVIVE, true));
+            return;
+        }
+        State.setRevive(!State.reviveOn);
+        updatePanel();
+    }
+
     private void toggleRaid() {
         if (State.raidOn) {
             State.setRaid(false);
@@ -863,7 +1052,7 @@ public class MainService extends Service {
     /** You pressed the hotkey: the chosen cards on, or off when one of them is on. In Raid mode: Raid on or off. */
     void onHotkey() {
         main.post(() -> {
-            if (!alive || panel == null || marker != null || picking) return; // not while E or R is being placed
+            if (!alive || panel == null || !markers.isEmpty() || picking) return; // not while a marker is being placed
             SharedPreferences sp = Prefs.get(this);
             State.log("Hotkey " + Keys.name(sp.getInt(Prefs.HOTKEY, Prefs.D_HOTKEY)));
             if (sp.getBoolean(Prefs.RAID_MODE, false)) {
@@ -931,8 +1120,8 @@ public class MainService extends Service {
     private static final int TAB_ON = 0xFF3D5AFE, TAB_BG = 0xFF0F0F0F, HOT_BG = 0xFF2F3E8F, START = 0xFF3B3E45;
     private static final int CLOSE_IDLE = 0xFF5D2020, CLOSE_ARMED = 0xFFD32F2F, IN_USE = 0xFF2E7D32;
     private static final long CLOSE_CONFIRM_MS = 3000;
-    /** Smallest height of buttons that are used often (dp): the keys on the cards, [+], and the small bar. */
-    private static final int KEY_TARGET = 32, MINI_H = 34;
+    /** Smallest height of buttons that are used often (dp): the keys on the cards and [+]. And the height of the small bar's buttons. */
+    private static final int KEY_TARGET = 32, MINI_H = 24;
     private long closeArmedAt = 0;
     /** 0 = Enter, 1 = Walk, 2 = Hold, 3 = Tap. */
     static final String[] NAMES = { "Enter", "Walk", "Hold", "Tap" };
@@ -962,6 +1151,12 @@ public class MainService extends Service {
         if (!State.raidOn) return 0;
         return State.helperOk && State.capturing && !State.raidTrouble && !State.raidAsks && State.againProblem.isEmpty()
                 && !(State.enterOn && State.enterTrouble) ? 1 : 2;
+    }
+
+    /** The same for Revive. */
+    private static int reviveLevel() {
+        if (!State.reviveOn) return 0;
+        return State.helperOk && State.capturing && !State.reviveTrouble && !State.reviveStatus.startsWith("Limit") ? 1 : 2;
     }
 
     private int dp(float v) {
@@ -1171,6 +1366,11 @@ public class MainService extends Service {
     private TextView setR, setE, testChip, walkKeyChip, upKeyChip, raidEnterKey, raidTapMode;
     private GlyphView enterSwitch, timesArrow;
     private String shownRaidHold, shownRaidTap;
+    private LinearLayout reviveCard, reviveMore;
+    private TextView reviveTitle, reviveSt, setCG;
+    private GlyphView reviveArrow;
+    private boolean reviveOpen = false;
+    private int shownRevive = -1;
     private final TextView[] cardTitle = new TextView[4], cardSt = new TextView[4];
     private final int[] shownLevel = { -1, -1, -1, -1 };
     private final String[] shownKeys = new String[4];
@@ -1251,6 +1451,70 @@ public class MainService extends Service {
         keyRow[i] = kr;
         shownKeys[i] = null;
         return c;
+    }
+
+    /** The card of Revive. It has no keys: the arrow opens its settings below it. */
+    private View buildRevive() {
+        LinearLayout all = new LinearLayout(this);
+        all.setOrientation(LinearLayout.VERTICAL);
+        reviveCard = row();
+        reviveCard.setPadding(dp(12), dp(5), dp(6), dp(5));
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        reviveTitle = text(12, Color.WHITE, true);
+        reviveTitle.setSingleLine(true);
+        reviveSt = text(10, 0xFFE0E0E0, false);
+        reviveSt.setSingleLine(true);
+        reviveSt.setEllipsize(TextUtils.TruncateAt.END);
+        left.addView(reviveTitle);
+        left.addView(reviveSt, fill(1));
+        left.setClickable(true);
+        left.setOnClickListener(v -> { haptic(v); toggleRevive(); });
+        reviveCard.addView(left, weight(0));
+        reviveArrow = new GlyphView(this, GlyphView.OPEN, Color.WHITE, 0x00000000, KEY_TARGET);
+        reviveArrow.setContentDescription("Revive settings");
+        reviveArrow.setOnClickListener(v -> {
+            haptic(v);
+            reviveOpen = !reviveOpen;
+            updatePanel();
+            panel.post(() -> {
+                keepOnScreen(panel, panelLp);
+                // bring what opened into view when the panel has to scroll
+                if (reviveOpen && bodyScroll != null) bodyScroll.requestChildRectangleOnScreen(normalBox,
+                        new Rect(0, all.getTop(), 1, all.getBottom()), false);
+            });
+        });
+        reviveCard.addView(reviveArrow, wrap(6));
+        all.addView(reviveCard, fill(0));
+
+        reviveMore = new LinearLayout(this);
+        reviveMore.setOrientation(LinearLayout.VERTICAL);
+        reviveMore.setPadding(dp(12), 0, dp(6), dp(4));
+        setCG = smallChip("Set");
+        setCG.setContentDescription("Set where Revive and Give up are");
+        setCG.setOnClickListener(v -> { haptic(v); startEdit(Prefs.C, Prefs.G); });
+        detail(reviveMore, "Where the buttons are (C, G)", setCG);
+        adjustRow(reviveMore, "Wait before the click", Prefs.REVIVE_WAIT, Prefs.D_REVIVE_WAIT, Prefs.REVIVE_WAIT_STEPS, "s");
+        adjustRow(reviveMore, "Revives at most", Prefs.REVIVE_MAX, Prefs.D_REVIVE_MAX, Prefs.REVIVE_MAX_STEPS, "x");
+        all.addView(reviveMore, fill(0));
+        return all;
+    }
+
+    private void updateRevive(SharedPreferences sp) {
+        int lv = reviveLevel();
+        if (lv != shownRevive) {
+            shownRevive = lv;
+            reviveCard.setBackground(rounded(lv == 1 ? CARD_ON : (lv == 2 ? CARD_WAIT : CARD_OFF), 10));
+        }
+        setIf(reviveTitle, "Revive  " + (State.reviveOn ? "ON" : "OFF"));
+        setIf(reviveSt, !State.reviveOn ? "Tap to turn on" : !State.helperOk ? "Root isn't ready"
+                : !State.capturing ? "Waiting for screen capture" : State.reviveStatus + " \u00B7 " + State.reviveUsed + " of "
+                + Prefs.num(sp, Prefs.REVIVE_MAX, Prefs.D_REVIVE_MAX) + " used");
+        reviveMore.setVisibility(reviveOpen ? View.VISIBLE : View.GONE);
+        reviveArrow.setTicked(reviveOpen); // points up when it is open
+        boolean set = placed(sp, Prefs.C) && placed(sp, Prefs.G);
+        setIf(setCG, set ? "Change" : "Set");
+        setCG.setTextColor(set ? Color.WHITE : NEEDS);
     }
 
     /** Fill in the keys on the card again when they changed. */
@@ -1675,6 +1939,7 @@ public class MainService extends Service {
         normalBox.setOrientation(LinearLayout.VERTICAL);
         body.addView(normalBox, fill(0));
         for (int i = 0; i < 4; i++) normalBox.addView(card(i), fill(i == 0 ? 6 : 4));
+        normalBox.addView(buildRevive(), fill(4));
         hotkeyHint = text(10, HINT, false);
         normalBox.addView(hotkeyHint, fill(5));
 
@@ -1732,7 +1997,7 @@ public class MainService extends Service {
         Arrays.fill(shownLevel, -1);
         Arrays.fill(shownKeys, null);
         Arrays.fill(shownBadge, null);
-        shownMode = shownRaid = shownTab = -1;
+        shownMode = shownRaid = shownTab = shownRevive = -1;
         shownPreset = 0;
         shownRaidHold = shownRaidTap = null;
         for (Step s : steps) if (s != null) s.shown = -1;
@@ -1751,7 +2016,8 @@ public class MainService extends Service {
 
     private void removeAllOverlays() {
         hidePicker();
-        hideMarker();
+        hideMarkers();
+        placingRevive = false;
         hideToolbar();
         removeWindow(mini);
         mini = null;
@@ -1828,6 +2094,7 @@ public class MainService extends Service {
             setIf(cardSt[i], st);
             refreshKeys(i);
         }
+        updateRevive(sp);
 
         int mode = sp.getBoolean(Prefs.AT_ALL, false) ? 1 : 0;
         if (mode != shownMode) {
@@ -1949,47 +2216,47 @@ public class MainService extends Service {
 
     // ================================================================== the small bar
 
-    private static final int RAID = 4;
+    private static final int RAID = 4, REVIVE = 5;
     private LinearLayout mini;
     private WindowManager.LayoutParams lpMini;
-    /** Enter, Walk, Hold, Tap. In Raid mode there is only one: Raid. */
-    private final TextView[] miniBtn = new TextView[5];
-    private final int[] miniShown = { -1, -1, -1, -1, -1 };
+    /** Enter, Walk, Hold, Tap and Revive. In Raid mode there is only one: Raid. */
+    private final TextView[] miniBtn = new TextView[6];
+    private final int[] miniShown = new int[6];
     private boolean minimized = false;
 
     private void minimizePanel() {
         if (panel == null || minimized) return;
-        if (marker != null) endEdit();
+        if (!markers.isEmpty()) endEdit();
         hidePicker();
         removeWindow(panel);
         minimized = true;
         Prefs.get(this).edit().putBoolean(Prefs.PANEL_MIN, true).apply();
 
         mini = row();
-        mini.setPadding(dp(4), dp(4), dp(4), dp(4));
-        mini.setBackground(rounded(BG_PANEL, MINI_H / 2f + 4)); // round ends
+        mini.setPadding(dp(3), dp(3), dp(3), dp(3));
+        mini.setBackground(rounded(BG_PANEL, MINI_H / 2f + 3)); // round ends
         GlyphView grip = new GlyphView(this, GlyphView.GRIP, TXT_SEC, 0x00000000, MINI_H);
         mini.addView(grip);
         Arrays.fill(miniBtn, null);
         boolean raidMode = Prefs.get(this).getBoolean(Prefs.RAID_MODE, false);
-        for (int i = raidMode ? RAID : 0; i < (raidMode ? RAID + 1 : RAID); i++) {
+        for (int i : raidMode ? new int[] { RAID } : new int[] { 0, 1, 2, 3, REVIVE }) {
             final int k = i;
-            TextView b = chip(i == RAID ? "Raid" : NAMES[i], 12, CARD_OFF, Color.WHITE);
-            b.setPadding(dp(i == RAID ? 16 : 12), 0, dp(i == RAID ? 16 : 12), 0);
+            TextView b = chip(i == RAID ? "Raid" : i == REVIVE ? "Revive" : NAMES[i], 9.5f, CARD_OFF, Color.WHITE);
+            b.setPadding(dp(i == RAID ? 12 : 7), 0, dp(i == RAID ? 12 : 7), 0);
             b.setBackground(rounded(CARD_OFF, MINI_H / 2f)); // pill
             b.setMinHeight(dp(MINI_H));
             b.setHeight(dp(MINI_H));
             b.setOnClickListener(v -> {
                 haptic(v);
-                if (k == RAID) toggleRaid(); else if (k == 0) toggleEnter(); else toggleList(k);
+                if (k == RAID) toggleRaid(); else if (k == REVIVE) toggleRevive(); else if (k == 0) toggleEnter(); else toggleList(k);
             });
             miniBtn[i] = b;
-            mini.addView(b, wrap(i == 0 || i == RAID ? 2 : 4));
+            mini.addView(b, wrap(i == 0 || i == RAID ? 0 : 3));
         }
         GlyphView open = new GlyphView(this, GlyphView.OPEN, Color.WHITE, BTN, MINI_H);
         open.setRound(true);
         open.setOnClickListener(v -> { haptic(v); restorePanel(); });
-        mini.addView(open, wrap(4));
+        mini.addView(open, wrap(3));
         Arrays.fill(miniShown, -1);
 
         lpMini = overlayParams(panelLp.x, panelLp.y, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2035,9 +2302,9 @@ public class MainService extends Service {
     private void updateMini(int[] lv) {
         updateAsk();
         if (mini == null) return;
-        for (int i = 0; i <= RAID; i++) {
+        for (int i = 0; i < miniBtn.length; i++) {
             if (miniBtn[i] == null) continue;
-            int now = i == RAID ? raidLevel() : lv[i];
+            int now = i == RAID ? raidLevel() : i == REVIVE ? reviveLevel() : lv[i];
             if (now == miniShown[i]) continue;
             miniShown[i] = now;
             miniBtn[i].setBackground(rounded(now == 1 ? BTN_GREEN : (now == 2 ? 0xFFB26A00 : CARD_OFF), MINI_H / 2f));
@@ -2135,12 +2402,12 @@ public class MainService extends Service {
         picker = null;
     }
 
-    // ================================================================== placing E and R
+    // ================================================================== placing the markers
 
-    /** The spot whose marker is shown now. */
-    private Prefs.Spot placing = Prefs.E;
-    private SpotMarker marker;
-    private WindowManager.LayoutParams markerLp;
+    /** The spots that are being placed: E, R, or C and G together. */
+    private Prefs.Spot[] placing = { Prefs.E };
+    /** Their markers, while they are on the screen. */
+    private final List<SpotMarker> markers = new ArrayList<>();
     private boolean panelHiddenForEdit = false;
     private LinearLayout toolbar;
     private TextView tbPick;
@@ -2150,23 +2417,25 @@ public class MainService extends Service {
     private boolean enterWasOn = false;
     private boolean picking = false;
 
-    private void startEdit(Prefs.Spot spot) {
-        if (marker != null || picking) return;
+    private void startEdit(Prefs.Spot... spots) {
+        if (!markers.isEmpty() || picking) return;
         if (Prefs.get(this).getBoolean(Prefs.RAID_MODE, false)) allOff(); // Raid stays off afterwards: turning it on makes you walk
-        placing = spot;
+        placing = spots;
+        placingRevive = spots[0] == Prefs.C; // it stays on, but it doesn't click now
         enterWasOn = State.enterOn;
-        State.setEnter(false); // no key presses while you are placing E
+        State.setEnter(false); // no key presses while you are placing a marker
         hidePicker();
         if (panel != null && !minimized && !panelHiddenForEdit) {
             removeWindow(panel);
             panelHiddenForEdit = true;
         }
-        showMarker();
+        showMarkers();
         showToolbar();
     }
 
     private void endEdit() {
-        hideMarker();
+        hideMarkers();
+        placingRevive = false;
         hideToolbar();
         if (panelHiddenForEdit && panel != null) addWindow(panel, panelLp);
         panelHiddenForEdit = false;
@@ -2186,15 +2455,14 @@ public class MainService extends Service {
         toolbar.setBackground(rounded(BG_PANEL, 12));
         LinearLayout r1 = row();
         TextView tt = text(13, Color.WHITE, true);
-        tt.setText("\u2630  " + placing.button + " (" + placing.letter + ")");
+        Prefs.Spot one = placing[0];
+        boolean two = placing.length > 1;
+        tt.setText("\u2630  " + one.button + " (" + one.letter + ")" + (two ? ", " + placing[1].button + " (" + placing[1].letter + ")" : ""));
         tt.setPadding(0, dp(8), dp(10), dp(8));
         tbPick = chip("Pick color", 12, BTN, Color.WHITE);
         tbPick.setCompoundDrawablePadding(dp(6));
         tbPick.setOnClickListener(v -> { haptic(v); pickColorFromEdit(); });
-        GradientDrawable swatch = rounded(0xFF000000 | placing.colorOf(Prefs.get(this)), 3);
-        swatch.setStroke(dp(1), Color.WHITE);
-        swatch.setSize(dp(16), dp(16));
-        tbPick.setCompoundDrawablesWithIntrinsicBounds(swatch, null, null, null);
+        if (!two) tbPick.setCompoundDrawablesWithIntrinsicBounds(swatch(one), null, null, null);
         TextView done = chip("Done", 12, BTN_GREEN, Color.WHITE);
         done.setOnClickListener(v -> { haptic(v); endEdit(); });
         r1.addView(tt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -2202,8 +2470,10 @@ public class MainService extends Service {
         r1.addView(done, wrap(6));
         toolbar.addView(r1);
         TextView hint = text(11, TXT_SEC, false);
-        hint.setText("Drag " + placing.letter + " onto plain green of the " + placing.button + " button, not on a letter."
-                + (placing == Prefs.R ? " Use the lower half: after a win the button sits a little lower." : "")
+        hint.setText(two ? "Drag C onto plain green of Revive (it clicks there) and G onto plain grey of Give up, not on a letter."
+                + "\nIt never clicks? Tap Pick color while both buttons are showing."
+                : "Drag " + one.letter + " onto plain green of the " + one.button + " button, not on a letter."
+                + (one == Prefs.R ? " Use the lower half: after a win the button sits a little lower." : "")
                 + "\nNothing happens in the game? Tap Pick color while the green button is showing.");
         toolbar.addView(hint, fill(4));
         Point real = realSize();
@@ -2215,17 +2485,24 @@ public class MainService extends Service {
         if (!addWindow(tb, lp)) toolbar = null;
     }
 
+    private GradientDrawable swatch(Prefs.Spot s) {
+        GradientDrawable d = rounded(0xFF000000 | s.colorOf(Prefs.get(this)), 3);
+        d.setStroke(dp(1), Color.WHITE);
+        d.setSize(dp(16), dp(16));
+        return d;
+    }
+
     private void hideToolbar() {
         removeWindow(toolbar);
         toolbar = null;
     }
 
-    /** The marker and the toolbar are hidden for a moment, or they would be in the picture. */
+    /** The markers and the toolbar are hidden for a moment, or they would be in the picture. */
     private void pickColorFromEdit() {
-        if (picking || marker == null) return;
+        if (picking || markers.isEmpty()) return;
         picking = true;
         pickFor = placing;
-        hideMarker(); // also saves it, so the color is picked where it is now
+        hideMarkers(); // also saves them, so the color is picked where they are now
         hideToolbar();
         main.postDelayed(() -> {
             boolean wasCapturing = State.capturing;
@@ -2241,29 +2518,32 @@ public class MainService extends Service {
                     }
                     pickReq = false; // took too long: don't pick later
                     picking = false;
-                    if (panel != null && marker == null && alive) {
-                        showMarker();
+                    if (panel != null && markers.isEmpty() && alive) {
+                        showMarkers();
                         showToolbar();
                     }
                 }
             }, 150);
-        }, 250); // time for the screen to be drawn without the marker
+        }, 250); // time for the screen to be drawn without the markers
     }
 
     /**
-     * E or R: a ring with a little window in the middle, because it matters exactly what is under it. The window is about as big
+     * E, R, C or G: a ring with a little window in the middle, because it matters exactly what is under it. The window is about as big
      * as the spot that is watched.
      */
     private final class SpotMarker extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path ring = new Path();
+        final Prefs.Spot spot;
+        WindowManager.LayoutParams lp;
 
-        SpotMarker() {
+        SpotMarker(Prefs.Spot spot) {
             super(MainService.this);
+            this.spot = spot;
             paint.setTypeface(Typeface.DEFAULT_BOLD);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12, getResources().getDisplayMetrics()));
-            setContentDescription(placing.letter + ": the spot on the " + placing.button + " button");
+            setContentDescription(spot.letter + ": the spot on the " + spot.button + " button");
         }
 
         @Override
@@ -2284,46 +2564,50 @@ public class MainService extends Service {
             canvas.drawCircle(m, m, in, paint);
             paint.setStyle(Paint.Style.FILL);
             // the letter in the middle of the ring, above the window
-            canvas.drawText(placing.letter, m, (line + m - in) / 2 - (paint.ascent() + paint.descent()) / 2, paint);
+            canvas.drawText(spot.letter, m, (line + m - in) / 2 - (paint.ascent() + paint.descent()) / 2, paint);
         }
     }
 
-    private void showMarker() {
-        if (marker != null) return;
+    private void showMarkers() {
+        if (!markers.isEmpty()) return;
         SharedPreferences sp = Prefs.get(this);
         Point real = realSize();
         int size = dp(50);
-        int[] spot = placing.at(sp);
-        boolean known = spot != null && sp.getInt(placing.sw, -1) == real.x && sp.getInt(placing.sh, -1) == real.y;
-        // not placed for this screen size: start where the button usually appears
-        int x = known ? sp.getInt(placing.mx, spot[0] - size / 2) : Math.round(real.x * placing.startX) - size / 2;
-        int y = known ? sp.getInt(placing.my, spot[1] - size / 2) : Math.round(real.y * placing.startY) - size / 2;
-        markerLp = overlayParams(Math.max(0, Math.min(real.x - size, x)), Math.max(0, Math.min(real.y - size, y)), size, size);
-        marker = new SpotMarker();
-        makeDraggable(marker, marker, markerLp, this::saveMarker);
-        if (addWindow(marker, markerLp)) marker.post(this::saveMarker);
-        else marker = null;
+        for (Prefs.Spot s : placing) {
+            int[] at = s.at(sp);
+            boolean known = placed(sp, s);
+            // not placed for this screen size: start where the button usually appears
+            int x = known ? sp.getInt(s.mx, at[0] - size / 2) : Math.round(real.x * s.startX) - size / 2;
+            int y = known ? sp.getInt(s.my, at[1] - size / 2) : Math.round(real.y * s.startY) - size / 2;
+            final SpotMarker m = new SpotMarker(s);
+            m.lp = overlayParams(Math.max(0, Math.min(real.x - size, x)), Math.max(0, Math.min(real.y - size, y)), size, size);
+            makeDraggable(m, m, m.lp, () -> saveMarker(m));
+            if (!addWindow(m, m.lp)) break;
+            markers.add(m);
+            m.post(() -> saveMarker(m));
+        }
     }
 
-    private void hideMarker() {
-        if (marker == null) return;
-        saveMarker();
-        removeWindow(marker);
-        marker = null;
+    private void hideMarkers() {
+        for (SpotMarker m : markers) {
+            saveMarker(m);
+            removeWindow(m);
+        }
+        markers.clear();
     }
 
-    private void saveMarker() {
-        if (marker == null || marker.getWidth() == 0) return;
+    private void saveMarker(SpotMarker m) {
+        if (!markers.contains(m) || m.getWidth() == 0) return;
         int[] loc = new int[2];
-        marker.getLocationOnScreen(loc);
+        m.getLocationOnScreen(loc);
         Point real = realSize();
         Prefs.get(this).edit()
-                .putInt(placing.x, loc[0] + marker.getWidth() / 2)
-                .putInt(placing.y, loc[1] + marker.getHeight() / 2)
-                .putInt(placing.mx, markerLp.x)
-                .putInt(placing.my, markerLp.y)
-                .putInt(placing.sw, real.x)
-                .putInt(placing.sh, real.y)
+                .putInt(m.spot.x, loc[0] + m.getWidth() / 2)
+                .putInt(m.spot.y, loc[1] + m.getHeight() / 2)
+                .putInt(m.spot.mx, m.lp.x)
+                .putInt(m.spot.my, m.lp.y)
+                .putInt(m.spot.sw, real.x)
+                .putInt(m.spot.sh, real.y)
                 .apply();
     }
 
